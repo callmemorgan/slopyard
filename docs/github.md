@@ -30,13 +30,17 @@ private attempt note identify the endpoint fingerprint, ref, local Git
 anchor, merge base, source commit and source snapshot IDs. A ref identifies
 a submission. It does not attest to PR approvals, open status or CI results.
 
-On this public repository, the **Preview Yard proposal** job builds the
-base revision, imports the PR without running its files, and compares the
-fetched head and checked-out base with the event. Its [job summary](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary)
-shows the Git head, Yard base, candidate ID and counts. That preview starts
-from the public base. Unpublished local work can produce a different
-candidate. The separate bootstrap job tests the GitHub checkout and checks
-any `Yard-Snapshot` trailer against the committed files.
+On this public repository, **Preview Yard proposal** builds the base revision
+and imports the PR without running its files. It checks the event's base and
+head against the parents of [GitHub's test merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow).
+It then reads that merge into a temporary store. The job fails if its snapshot
+ID differs from Yard's proposed candidate. The [job summary](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary)
+shows both Git revisions, the Yard base, the candidate ID and change counts.
+
+The separate bootstrap job runs the tests on that GitHub merge and checks any
+`Yard-Snapshot` trailer against the committed files. Unpublished local work
+can produce a different candidate, so review and check the local result
+before adopting it.
 
 Yard applies the changed entries to its current selection. Unrelated local
 changes survive. A changed path with a different starting entry blocks
