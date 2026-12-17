@@ -1,0 +1,166 @@
+use std.vec.{copy}
+use std.tree.{trim_slashes}
+use history.{header,valid_id,record,hex_path,entry}
+use workspace.{reserved}
+use store.{Store,get,install,verify}
+use files.{prepare,put_files}
+
+// A candidate is the original base snapshot with an exact set of selected
+// paths replaced from the workspace or removed. Nothing else in the workspace
+// is read, so scratch edits to unselected files never reach the candidate.
+// One raw relative POSIX path. Every component must be a plain, unreserved
+// name. Bytes above 127 pass through without decoding.
+pub fn valid_path(path:Bytes)->Bool = {
+  if path.len==0 || contains(path,0) { return false }
+  let mut start=0
+  while start<=path.len decreases path.len+1-start {
+    let end=find_byte(path,start,47)
+    let part=path[start..end]
+    if part=="" || part=="." || part==".." || reserved(part) { return false }
+    start=end+1
+  }
+  true
+}
+
+// Merge adjacent sorted runs of the given width from src into dst.
+fn merge_pass(in src:Vec[Bytes],mut dst:Vec[Bytes],width:usize)->Unit = {
+  let mut lo=0
+  while lo<src.len decreases src.len-lo {
+    let mid=if src.len-lo<width then src.len else lo+width
+    let hi=if src.len-mid<width then src.len else mid+width
+    let mut a=lo
+    let mut b=mid
+    for k in lo..hi {
+      if a<mid && (b==hi || compare_bytes(src[a],src[b])!=2) {
+        dst.set(k,src[a])
+        a=a+1
+      } else {
+        dst.set(k,src[b])
+        b=b+1
+      }
+    }
+    lo=hi
+  }
+}
+
+// Unsigned byte order, the same order as a manifest.
+fn sorted(in src:Vec[Bytes])->Vec[Bytes] = {
+  let mut front=copy(src)
+  let mut back=copy(src)
+  let mut width=1
+  while width<front.len decreases (if width<front.len then front.len-width else 0) {
+    merge_pass(front,mut back,width)
+    merge_pass(back,mut front,width*2)
+    width=width*4
+  }
+  move(front)
+}
+
+// Hex encoding preserves raw filename order. The same spelling is used
+// in verified base entries and newly generated records.
+fn encoded(path:Bytes)->Bytes = {
+  let b=buffer()
+  hex_path(b,path)
+  buf_take_bytes(b)
+}
+
+fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes] = {
+  let removed=word_map()
+  for i in 0..deletions.len {
+    if !valid_path(deletions[i]) { return Err("invalid deletion") }
+    let name=encoded(deletions[i])
+    if map_has(removed,name) { return Err("duplicate deletion") }
+    map_put(removed,name,1)
+  }
+  for i in 0..outputs.len {
+    let name=outputs[i]
+    if !valid_path(name) || (i>0 && outputs[i-1]==name) { return Err("invalid or duplicate output") }
+    if map_has(removed,encoded(name)) { return Err("conflicting output and deletion") }
+  }
+  Ok(removed)
+}
+
+// Store only declared paths. A directory contributes its own record, never
+// its contents. Replies retain submission order across batches.
+fn put_batch(store:Store,root:Bytes,in outs:Vec[Bytes],first count:usize,dst:Buffer)->Result[Unit,Bytes] = {
+  let mut paths=Vec[Bytes]()
+  for i in first..first+count { paths.push(outs[i]) }
+  let replies=put_files(store,root,paths)?
+  if replies.len!=count { return Err("incomplete writer response") }
+  for j in 0..count { record(dst,paths[j],replies[j])? }
+  Ok()
+}
+
+fn put_outputs(store:Store,root:Bytes,in outs:Vec[Bytes])->Result[Bytes,Bytes] = {
+  let replies=buffer()
+  let problem=buffer()
+  buf_append(replies,header())
+  let mut first=0
+  while first<outs.len decreases outs.len-first {
+    let left=outs.len-first
+    let count=if left<8 then left else 8
+    let mut failed=false
+    scratch {
+      match put_batch(store,root,outs,first,count,replies) {
+        Ok => (),
+        Err(message) => {
+          buf_append(problem,message)
+          failed=true
+        }
+      }
+    }
+    if failed { return Err(buf_take_bytes(problem)) }
+    first=first+count
+  }
+  Ok(buf_take_bytes(replies))
+}
+
+// Merge two already-ordered streams. Keep untouched records byte for byte.
+// The v1 installer checks the resulting tree, including directory parents,
+// before publishing anything. No implicit deletion or recursive grants.
+fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
+  let dst=buffer()
+  buf_append(dst,header())
+  let mut i=header().len
+  let mut j=i
+  let mut dropped=0
+  while i<base.len || j<changed.len decreases (base.len-i)+(changed.len-j) {
+    let a=entry(base,i)
+    let b=entry(changed,j)
+    let order=if i==base.len then 2 else if j==changed.len then 0
+              else compare_bytes(a.path,b.path)
+    if order==0 then {
+      if map_has(removed,a.path) { dropped=dropped+1 }
+      else { buf_append(dst,base[i..a.next]) }
+    } else {
+      buf_append(dst,changed[j..b.next])
+      j=b.next
+    }
+    if order!=2 { i=a.next }
+  }
+  if dropped!=map_len(removed) { return Err("deletion absent from base") }
+  Ok(buf_take_bytes(dst))
+}
+
+// Returns the verified 64-byte ID of the installed candidate. Deletions
+// apply to the base whatever the workspace holds at those paths.
+pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[Bytes,Bytes] = {
+  if !valid_id(base) { return Err("invalid base snapshot ID") }
+  if outputs.len==0 && deletions.len==0 { return Err("expected at least one output or deletion") }
+  let outs=sorted(outputs)
+  let removed=validate(outs,deletions)?
+  let source=trim_slashes(root)
+  let canonical=real_path(source)
+  if canonical=="" || canonical=="/" { return Err("expected a workspace directory other than /") }
+  let slash=rfind_byte(canonical,canonical.len,47)
+  if reserved(canonical[slash+1..canonical.len]) { return Err("reserved workspace directory") }
+  // Read the base first, so a wrong store path is never initialized.
+  let before=get(store,"manifest",base)?
+  prepare(store,source)?
+  let fresh=put_outputs(store,source,outs)?
+  let manifest=assemble(before,fresh,removed)?
+  // The manifest may already be visible if this check or the reply fails.
+  let id=install(store,manifest)?
+  verify(store,id)?
+  Ok(id)
+}

@@ -1,0 +1,309 @@
+// Runner operations are serialized per attempt. The Slop entry point runs
+// again under a directory lock held across every separate host operation.
+use std.process.{capture}
+use host.{helper,response,invoke}
+use history.{valid_id}
+use receipt.{valid_alias,valid_operation}
+use store.{Store,local,verify}
+use files.{restore}
+use workspace.{save}
+use projection.{project}
+use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,
+             outcome,same_answer,same_plan,add_path,fits}
+use attempt_json.{render,read_answer}
+use json.{read_json}
+
+pub fn runner_op(op:Bytes)->Bool = op=="start" || op=="checkpoint" ||
+  op=="resume" || op=="recheck" || op=="retry" || op=="abandon" || op=="finish" || op=="status" || op=="clean"
+
+pub fn run()->Result[Bytes,Bytes] = {
+  if argc()<4 || arg(1)=="" || arg(2)=="" || !valid_alias(arg(3)) {
+    return Err("expected STORE RUNS ATTEMPT and an alphanumeric attempt name")
+  }
+  let op=arg(0)
+  if (op=="start" && (argc()<6 || argc()%2!=0)) ||
+     (op=="resume" && argc()!=5) || (op=="recheck" && (argc()<5 || argc()%2!=1)) ||
+     (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
+     (op=="checkpoint" && argc()!=4 && argc()!=6) ||
+     ((op=="status" || op=="retry" || op=="abandon") && argc()!=4) { return Err("invalid attempt arguments") }
+  if op=="status" {
+    // A complete old or new record is readable even while a check is running.
+    let record=invoke("yard-run","read",arg(2),arg(3),"","")?
+    return Ok(render(load(record,arg(3))?))
+  }
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-run")?)
+  args.push("lock")
+  for i in 1..4 { args.push(arg(i)) }
+  args.push(op)
+  for i in 4..argc() { args.push(arg(i)) }
+  let input=if op=="finish" && argc()==4 then read_json(32768)? else ""
+  response(capture(args,input),op)
+}
+
+type Location = {store:Store,runs:Bytes,work:Bytes,check:Bytes,recovery:Store}
+
+fn wipe(which:Bytes)->Result[Unit,Bytes] = {
+  let result=invoke("yard-run","wipe",which,"","","")?
+  if result!="" { return Err("unexpected cleanup response") }
+  Ok()
+}
+
+fn pin(checks:WordMap,pins:Strings,value:Bytes)->Result[Unit,Bytes] = {
+  if value=="" || value[0]!=47 || map_has(checks,value) { return Err("expected unique absolute check path") }
+  let id=invoke("yard-run","pin",value,"","","")?
+  if id.len!=65 || id[64]!=10 || !valid_id(id[0..64]) { return Err("invalid checker digest") }
+  let index=map_len(checks)
+  map_put(checks,value,index)
+  text_set(pins,index,id[0..64])
+  Ok()
+}
+
+fn plan(key:Bytes)->Result[Plan,Bytes] = {
+  let job=arg(5)
+  let base=arg(6)
+  if !valid_operation(job) || !valid_id(base) { return Err("invalid job or base ID") }
+  let allowed=word_map()
+  let checks=word_map()
+  let pins=strings()
+  let mut fixed=false
+  let mut i=7
+  while i<argc() decreases argc()-i {
+    let flag=arg(i)
+    let value=arg(i+1)
+    if flag=="--check" {
+      pin(checks,pins,value)?
+    } else if flag=="--allow" || flag=="--fixed" {
+      if map_len(allowed)>0 && fixed!=(flag=="--fixed") { return Err("cannot mix fixed and selectable outputs") }
+      fixed=flag=="--fixed"
+      add_path(allowed,value)?
+    } else { return Err("expected --check, --allow or --fixed") }
+    i=i+2
+  }
+  Ok(Plan(key,job,base,"","",fixed,allowed,checks,pins))
+}
+
+fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
+  if op=="start" { return Ok(working(plan(key)?,"","")) }
+  let previous=arg(5)
+  if !valid_alias(previous) || key==previous { return Err("expected a different prior attempt") }
+  let source=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
+  if source.checkpoint=="" || source.status=="preparing" { return Err("no completed checkpoint") }
+  let p=source.plan
+  let next=Plan(key,p.job,p.base,previous,source.checkpoint,p.fixed,p.allowed,p.checks,p.pins)
+  Ok(working(next,source.checkpoint,source.recovery_note))
+}
+
+fn materialize(loc:Location,state:State,retry:Bool)->Result[State,Bytes] = {
+  // Preparing is never a worker handoff. A retry can safely rebuild its
+  // private, unissued tree after an interrupted restore.
+  let p=state.plan
+  verify(loc.store,p.base)?
+  if retry then wipe("work")?
+  else persist(State(p,state.checkpoint,state.recovery_note,state.answer,"preparing","",strings()))?
+  let resume=state.checkpoint!=""
+  let id=if resume then state.checkpoint else p.base
+  let restored=restore(if resume then loc.recovery else loc.store,id,loc.work)?
+  if restored!=join_bytes(id,"\n") { return Err("unexpected restore response") }
+  let active=working(p,state.checkpoint,state.answer.note)
+  persist(active)?
+  Ok(active)
+}
+
+fn note(start:usize)->Result[Bytes,Bytes] = {
+  if argc()==start { return Ok("") }
+  if argc()!=start+2 || arg(start)!="--note" { return Err("expected --note TEXT") }
+  let value=arg(start+1)
+  if value.len>4096 || utf8_error(value)!=value.len { return Err("expected up to 4096 UTF-8 bytes") }
+  Ok(value)
+}
+
+fn answer(p:Plan)->Result[Answer,Bytes] = {
+  if argc()==5 { return read_answer(p) }
+  let kind=arg(5)
+  if outcome(kind) { return Ok(Answer(kind,note(6)?,word_map(),word_map())) }
+  if kind!="ready" || argc()%2!=0 { return Err("invalid result declaration") }
+  let outputs=if p.fixed && (argc()==6 || (argc()==8 && arg(6)=="--note")) then p.allowed else word_map()
+  let deletes=word_map()
+  let mut message=""
+  let mut i=6
+  while i<argc() decreases argc()-i {
+    if arg(i)=="--output" then add_path(outputs,arg(i+1))?
+    else if arg(i)=="--delete" then add_path(deletes,arg(i+1))?
+    else if arg(i)=="--note" { message=note(i)? }
+    else { return Err("ready expects --output PATH, --delete PATH or a final --note TEXT") }
+    i=i+2
+  }
+  let a=Answer(kind,message,outputs,deletes)
+  selected(p,a)?
+  Ok(a)
+}
+
+fn checkpoint(loc:Location)->Result[Bytes,Bytes] = {
+  let id=save(loc.recovery,loc.work)?
+  verify(loc.recovery,id)?
+  Ok(id)
+}
+
+fn paths(names:WordMap)->Vec[Bytes] = {
+  let mut list=Vec[Bytes]()
+  for i in 0..map_len(names) { list.push(map_key(names,i)) }
+  move(list)
+}
+
+fn check_one(loc:Location,candidate program digest:Bytes)->Result[Bytes,Bytes] = {
+  // A checker may create build artifacts. Never share its tree with another
+  // checker, the author or the final consumer.
+  wipe("check")?
+  let restored=restore(loc.store,candidate,loc.check)?
+  if restored!=join_bytes(candidate,"\n") { return Err("invalid verification tree") }
+  let result=invoke("yard-run","check",loc.check,program,digest,"")?
+  wipe("check")?
+  if result!="passed\n" && result!="failed\n" && result!="unavailable\n" && result!="interrupted\n" {
+    return Err("unexpected verifier response")
+  }
+  Ok(result[0..result.len-1])
+}
+
+fn checks(loc:Location,state:State)->Result[State,Bytes] = {
+  let p=state.plan
+  let mut current=state
+  for i in 0..map_len(p.checks) {
+    if text_length(state.results,i)==0 {
+      let value=check_one(loc,state.candidate,map_key(p.checks,i),text_get(p.pins,i))?
+      text_set(state.results,i,value)
+      current=State(p,state.checkpoint,state.recovery_note,state.answer,verdict(p,state.results),state.candidate,state.results)
+      persist(current)?
+    }
+  }
+  Ok(current)
+}
+
+fn finish(loc:Location,state:State)->Result[State,Bytes] = {
+  let p=state.plan
+  let a=answer(p)?
+  if state.status!="working" {
+    if !same_answer(a,state.answer) { return Err("conflicting result for attempt") }
+    if state.status=="checking" { return checks(loc,state) }
+    return Ok(state)
+  }
+  if a.kind!="ready" {
+    let saved_note=if a.kind=="partial" then a.note else state.recovery_note
+    fits(State(p,p.base,saved_note,a,a.kind,"",strings()))?
+    let id=if a.kind=="partial" then checkpoint(loc)? else state.checkpoint
+    let closed=State(p,id,saved_note,a,a.kind,"",strings())
+    persist(closed)?
+    return Ok(closed)
+  }
+  fits(State(p,state.checkpoint,state.recovery_note,a,"checking",p.base,strings()))?
+  let updates=paths(a.outputs)
+  let removals=paths(a.deletions)
+  let id=project(loc.store,loc.work,p.base,updates,removals)?
+  let results=strings()
+  let proposed=State(p,state.checkpoint,state.recovery_note,a,verdict(p,results),id,results)
+  // Freeze the exact answer before launching any verifier. A retry can
+  // continue this candidate even after the original workspace disappears.
+  persist(proposed)?
+  checks(loc,proposed)
+}
+
+// A new check is a new observation. It cannot revise the original result
+// or draw any more bytes from the issuing workspace.
+fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
+  let previous=arg(5)
+  if !valid_alias(previous) || key==previous { return Err("expected a different prior attempt") }
+  let prior=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
+  if !terminal(prior) || prior.candidate=="" { return Err("expected a completed candidate") }
+  verify(loc.store,prior.candidate)?
+  let p=prior.plan
+  let programs=if argc()==6 then p.checks else word_map()
+  let pins=if argc()==6 then p.pins else strings()
+  let mut i=6
+  while i<argc() decreases argc()-i {
+    if arg(i)!="--check" { return Err("expected --check PROGRAM") }
+    pin(programs,pins,arg(i+1))?
+    i=i+2
+  }
+  if map_len(programs)==0 { return Err("recheck requires a verifier") }
+  let next=Plan(key,p.job,p.base,previous,"",p.fixed,p.allowed,programs,pins)
+  let frozen=State(next,"","",prior.answer,"checking",prior.candidate,strings())
+  persist(frozen)?
+  checks(loc,frozen)
+}
+
+// Resolve an interrupted transition without erasing the workspace or losing
+// the frozen answer. Checks never attempted cannot count as passes.
+fn abandon(state:State)->Result[State,Bytes] = {
+  let p=state.plan
+  let mut closed=state
+  if state.status=="checking" {
+    for i in 0..map_len(p.checks) {
+      if text_length(state.results,i)==0 { text_set(state.results,i,"interrupted") }
+    }
+    closed=State(p,state.checkpoint,state.recovery_note,state.answer,
+                 verdict(p,state.results),state.candidate,state.results)
+  } else if state.status=="preparing" {
+    let a=Answer("interrupted","",word_map(),word_map())
+    closed=State(p,state.checkpoint,state.recovery_note,a,"interrupted","",strings())
+  } else { return Err("only an interrupted preparation or verification can be abandoned") }
+  persist(closed)?
+  Ok(closed)
+}
+
+fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
+  let record=invoke("yard-run","read","","","","")?
+  if op=="recheck" {
+    if record!="" { return Err("attempt exists, use retry or a new key") }
+    return recheck(loc,key)
+  }
+  if op=="start" || op=="resume" {
+    if record=="" { return materialize(loc,new_attempt(loc,key,op)?,false) }
+    let prior=load(record,key)?
+    if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
+    if op=="start" {
+      if !same_plan(prior.plan,plan(key)?) { return Err("different start for existing attempt") }
+    } else if prior.plan.parent=="" || prior.plan.parent!=arg(5) {
+      return Err("different resume for existing attempt")
+    }
+    return materialize(loc,prior,true)
+  }
+  let state=load(record,key)?
+  if op=="abandon" { return abandon(state) }
+  if op=="retry" {
+    if state.status=="preparing" { return materialize(loc,state,true) }
+    if state.status=="checking" { return checks(loc,state) }
+    return Ok(state)
+  }
+  if state.status=="preparing" { return Err("retry the interrupted start or resume") }
+  if op=="finish" { return finish(loc,state) }
+  if op=="checkpoint" {
+    if state.status!="working" { return Err("only an open attempt can checkpoint") }
+    let message=note(5)?
+    fits(working(state.plan,state.plan.base,message))?
+    let next=working(state.plan,checkpoint(loc)?,message)
+    persist(next)?
+    return Ok(next)
+  }
+  if op=="clean" {
+    if !terminal(state) { return Err("cannot clean an open attempt") }
+    if state.status=="interrupted" && state.checkpoint=="" && argc()!=6 {
+      return Err("no checkpoint, use clean with --discard to remove interrupted work")
+    }
+    if state.candidate!="" { verify(loc.store,state.candidate)? }
+    if state.checkpoint!="" { verify(loc.recovery,state.checkpoint)? }
+    wipe("check")?
+    wipe("work")?
+    return Ok(state)
+  }
+  Err("unknown attempt operation")
+}
+
+pub fn locked()->Result[Bytes,Bytes] = {
+  if argc()<5 { return Err("incomplete attempt arguments") }
+  let runs=arg(3)
+  let key=arg(4)
+  let dir=join_bytes(join_bytes(runs,"/"),key)
+  let loc=Location(local(arg(2)),runs,join_bytes(dir,"/work"),join_bytes(dir,"/check"),
+                   local(join_bytes(runs,"/.checkpoints")))
+  Ok(render(transition(loc,arg(1),key)?))
+}

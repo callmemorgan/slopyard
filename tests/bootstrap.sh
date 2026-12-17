@@ -88,6 +88,16 @@ restored_yard=$restored/yard
 export_tree "$slop_input" "$pristine_slop"
 export_tree "$project" "$pristine_yard"
 
+# The checker is runner-owned and stays outside the workspace and source store.
+cat > "$tmp/check-result" <<'CHECK'
+#!/bin/sh
+set -eu
+test -f src/runner.slop
+test ! -e scratch.txt
+test "$(cat answer.txt)" = "checkpoint resumed"
+CHECK
+chmod 700 "$tmp/check-result"
+
 isolated_path=$tmp/isolated-path
 mkdir "$isolated_path"
 tools=(as cat cc cmp cp diff echo find ld make mkdir mktemp mv pkg-config printf rm sha256sum sh sort tar)
@@ -114,6 +124,15 @@ yard_id=$(handoff yard "$pristine_yard")
 compare_trees slop "$pristine_slop" "$restored_slop"
 compare_trees yard "$pristine_yard" "$restored_yard"
 
+runs=$tmp/attempts
+"$project/yard" start "$store" "$runs" original bootstrap "$yard_id" \
+    --fixed answer.txt --check "$tmp/check-result" > /dev/null
+printf 'checkpoint' > "$runs/original/work/answer.txt"
+printf 'private draft\n' > "$runs/original/work/scratch.txt"
+"$project/yard" checkpoint "$store" "$runs" original --note 'append resumed' > /dev/null
+"$project/yard" finish "$store" "$runs" original interrupted > /dev/null
+"$project/yard" clean "$store" "$runs" original > /dev/null
+
 make -C "$restored_slop" check
 make -C "$restored_yard" SLOP_DIR="$restored_slop" all
 rebuilt_yard=$restored_yard/yard
@@ -127,5 +146,22 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 "$rebuilt_yard" verify "$store" "$yard_id"
 "$rebuilt_yard" resolve "$store" bootstrap slop "$slop_id" < "$tmp/slop.json"
 "$rebuilt_yard" resolve "$store" bootstrap yard "$yard_id" < "$tmp/yard.json"
+
+# The rebuilt runner must recover the pending work and its original checker.
+"$rebuilt_yard" resume "$store" "$runs" replacement original > /dev/null
+test -f "$runs/replacement/work/scratch.txt"
+printf ' resumed\n' >> "$runs/replacement/work/answer.txt"
+result=$("$rebuilt_yard" finish "$store" "$runs" replacement ready)
+"$rebuilt_yard" clean "$store" "$runs" replacement > /dev/null
+[[ $("$project/yard" status "$store" "$runs" replacement) == "$result" ]] ||
+    fail "original runner could not read the replacement's result"
+cp -R "$pristine_yard" "$tmp/expected"
+printf 'checkpoint resumed\n' > "$tmp/expected/answer.txt"
+candidate=$(save_snapshot "$project/yard" "$tmp/expected")
+[[ $result == *'"terminal":true'* && $result == *'"status":"passed"'* &&
+   $result == *"\"candidate\":\"$candidate\""* ]] || fail "incorrect replacement result"
+"$project/yard-recover" restore "$store" "$candidate" "$tmp/completed"
+compare_trees completed "$tmp/expected" "$tmp/completed"
+printf 'Cross-build attempt recovery passed.\n'
 
 printf 'Bootstrap round trip passed.\nSlop: %s\nYard: %s\n' "$slop_id" "$yard_id"

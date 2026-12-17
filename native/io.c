@@ -1,89 +1,15 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
-#include <err.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <libgen.h>
+#include "dirs.h"
 #include <limits.h>
-#include <linux/openat2.h>
 #include <openssl/evp.h>
-#include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 
 int yard_validate(int blobs, int fd, const char *id);
 
-static int find_directory(int parent, const char *name)
+static void init(const char *store, const char *root)
 {
-    struct open_how how = {
-        .flags = O_RDONLY | O_DIRECTORY,
-        .resolve = RESOLVE_NO_SYMLINKS,
-    };
-    int fd = syscall(SYS_openat2, parent, name, &how, sizeof(how));
-    if (fd < 0 && errno != ENOENT)
-        err(1, "%s", name);
-    return fd;
-}
-
-static int directory(int parent, const char *name)
-{
-    int fd = find_directory(parent, name);
-    if (fd < 0)
-        err(1, "%s", name);
-    return fd;
-}
-
-static int make_directory(int parent, const char *name)
-{
-    if (mkdirat(parent, name, 0700) < 0 && errno != EEXIST)
-        err(1, "%s", name);
-    int fd = directory(parent, name);
-    if (fsync(parent) < 0)
-        err(1, "sync parent of %s", name);
-    return fd;
-}
-
-static bool contains_path(const char *parent, const char *child)
-{
-    size_t n = strlen(parent);
-    return !strncmp(parent, child, n) && (n == 1 || !child[n] || child[n] == '/');
-}
-
-static void check_location(const char *root, const char *path, bool parent_only)
-{
-    char *source = realpath(root, NULL);
-    if (!source)
-        err(1, "%s", root);
-    char *dest = realpath(path, NULL);
-    if (!dest)
-        err(1, "%s", path);
-    if (contains_path(source, dest) || (!parent_only && contains_path(dest, source)))
-        errx(1, "store and source trees must be separate");
-    free(dest);
-    free(source);
-}
-
-static void init(char *store, const char *root)
-{
-    int fd = find_directory(AT_FDCWD, store);
-    if (fd < 0) {
-        /* Only the last component may be new. Check before creating it. */
-        char *copy = strdup(store);
-        if (!copy)
-            err(1, "strdup");
-        const char *parent = dirname(copy);
-        int parent_fd = directory(AT_FDCWD, parent);
-        check_location(root, parent, true);
-        fd = make_directory(parent_fd, basename(store));
-        close(parent_fd);
-        free(copy);
-    }
-
-    check_location(root, store, false);
+    int fd = separate_directory(store, root, true);
     /* Validate both entries before creating either. */
     int blobs = find_directory(fd, "blobs");
     int snapshots = find_directory(fd, "snapshots");

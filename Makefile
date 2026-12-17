@@ -11,7 +11,7 @@ CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
 .PHONY: all toolchain check check-stores check-v1 check-git bootstrap clean FORCE
-all: yard yard-io yard-recover
+all: yard yard-io yard-recover yard-run
 
 # Network access is restricted to this explicit opt-in step.
 toolchain:
@@ -37,16 +37,22 @@ yard: FORCE
 	cp -R "$(SLOP_DIR)/std" "$$stage/"; cp src/*.slop "$$stage/"; \
 	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/yard.slop" -o "$@"
 
-yard-io: native/io.c native/recover.c
-	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) -DYARD_WRITER $^ $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+yard-io: native/io.c native/recover.c native/dirs.h
+	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) -DYARD_WRITER $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
 
 yard-recover: native/recover.c
 	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $< $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+
+yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.h
+	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
 
 check: all check-stores
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
 	$(PYTHON) tests/handoff.py
+	$(PYTHON) tests/attempts.py
+	$(PYTHON) tests/runner.py
+	PYTHON="$(PYTHON)" bash tests/slop-attempts.sh "$(SLOP_DIR)"
 
 # Exercise the same Slop capture code with two implementations of store.
 # Only the temporary test stage can see the in-memory implementation.
@@ -80,4 +86,4 @@ bootstrap: all
 	bash tests/bootstrap.sh "$(SLOP_DIR)"
 
 clean:
-	rm -f yard yard-io yard-recover
+	rm -f yard yard-io yard-recover yard-run

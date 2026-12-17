@@ -10,7 +10,7 @@ pub fn valid_id(value:Bytes)->Bool = {
   true
 }
 
-fn hex_path(dst:Buffer,path:Bytes)->Unit = {
+pub fn hex_path(dst:Buffer,path:Bytes)->Unit = {
   let digits="0123456789abcdef"
   for i in 0..path.len {
     let b=widen(path[i])
@@ -32,9 +32,9 @@ pub fn record(dst:Buffer,path reply:Bytes)->Result[Unit,Bytes] = {
 }
 
 // The independent reader validates both snapshots before comparison.
-type Entry = {kind:Bytes,id:Bytes,path:Bytes,next:usize}
+pub type Entry = {kind:Bytes,id:Bytes,path:Bytes,next:usize}
 
-fn entry(data:Bytes,start:usize)->Entry = {
+pub fn entry(data:Bytes,start:usize)->Entry = {
   if start==data.len { return Entry("","","",start) }
   let end=find_byte(data,start,10)
   let space=find_byte(data,start+2,32)

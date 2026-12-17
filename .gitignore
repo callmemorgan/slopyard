@@ -3,6 +3,7 @@
 /yard
 /yard-io
 /yard-recover
+/yard-run
 /.toolchain/
 .env
 .env.*

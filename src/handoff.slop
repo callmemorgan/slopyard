@@ -1,3 +1,4 @@
+use json.{read_json}
 use receipt.{valid_alias,valid_operation,encode,decode}
 use store.{Store,verify}
 use workspace.{save}
@@ -40,29 +41,11 @@ pub fn capture(store:Store,root alias operation:Bytes,in options:Vec[Bytes])->Re
   encode(alias,operation,id)
 }
 
-fn read_receipt()->Result[Bytes,Bytes] = {
-  let input=open_input("-")
-  let dst=buffer()
-  let limit=4096
-  let mut left=limit+1
-  while left>0 decreases left {
-    let chunk=input_chunk(input,left)
-    if chunk.len==0 {
-      if input_error(input)!=0 { return Err("cannot read receipt") }
-      return Ok(buf_take_bytes(dst))
-    }
-    buf_append(dst,chunk)
-    left=left-chunk.len
-  }
-  input_close(input)
-  Err("receipt exceeds 4096 bytes")
-}
-
 // The runner supplies the expected alias, operation and (on redelivery)
 // the first recorded ID. Never derive a filesystem path from a receipt.
 pub fn resolve(store:Store,alias operation prior:Bytes)->Result[Bytes,Bytes] = {
   labels(alias,operation)?
-  let receipt=decode(read_receipt()?)?
+  let receipt=decode(read_json(4096)?)?
   if receipt.alias!=alias { return Err("unavailable store alias") }
   if receipt.operation!=operation { return Err("unexpected operation key") }
   if prior!="" && prior!=receipt.id { return Err("conflicting snapshot for operation") }

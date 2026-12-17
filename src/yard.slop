@@ -3,14 +3,38 @@ use files.{restore}
 use workspace.{save}
 use history.{diff,valid_id}
 use handoff.{capture,resolve}
+use runner.{run,locked,runner_op}
 
-fn usage()->Bytes =
-  "yard save STORE ROOT\nyard list STORE\nyard manifest STORE ID\nyard diff STORE LEFT RIGHT\nyard verify STORE ID\nyard restore STORE ID DEST\nyard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]\nyard resolve STORE ALIAS OPERATION [PRIOR_ID] < receipt.json\n"
+fn usage()->Bytes = {
+  let dst=buffer()
+  buf_append(dst,"yard save STORE ROOT\n")
+  buf_append(dst,"yard list STORE\n")
+  buf_append(dst,"yard manifest STORE ID\n")
+  buf_append(dst,"yard diff STORE LEFT RIGHT\n")
+  buf_append(dst,"yard verify STORE ID\n")
+  buf_append(dst,"yard restore STORE ID DEST\n")
+  buf_append(dst,"yard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]\n")
+  buf_append(dst,"yard resolve STORE ALIAS OPERATION [PRIOR_ID] < receipt.json\n")
+  buf_append(dst,"yard start STORE RUNS ATTEMPT JOB BASE [--allow PATH | --fixed PATH]... [--check PROGRAM]...\n")
+  buf_append(dst,"yard checkpoint STORE RUNS ATTEMPT [--note TEXT]\n")
+  buf_append(dst,"yard resume STORE RUNS NEW_ATTEMPT FROM_ATTEMPT\n")
+  buf_append(dst,"yard finish STORE RUNS ATTEMPT < answer.json\n")
+  buf_append(dst,"yard finish STORE RUNS ATTEMPT ready [--output PATH | --delete PATH]... [--note TEXT]\n")
+  buf_append(dst,"yard finish STORE RUNS ATTEMPT partial|interrupted|report|infeasible [--note TEXT]\n")
+  buf_append(dst,"yard status STORE RUNS ATTEMPT\n")
+  buf_append(dst,"yard retry STORE RUNS ATTEMPT\n")
+  buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
+  buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--check PROGRAM]...\n")
+  buf_append(dst,"yard clean STORE RUNS ATTEMPT [--discard]\n")
+  buf_take_bytes(dst)
+}
 
 fn command()->Result[Bytes,Bytes] = {
   if argc()==1 && arg(0)=="--help" { return Ok(usage()) }
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
+  if runner_op(op) { return run() }
+  if op=="__attempt" { return locked() }
   let store=local(arg(1))
   if argc()==2 && op=="list" { return snapshots(store) }
   if argc()<3 || arg(2)=="" { return Err(usage()) }

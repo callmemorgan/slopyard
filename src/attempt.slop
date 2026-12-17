@@ -1,0 +1,225 @@
+// A runner owns the plan. A worker can only select a subset of the grant.
+// The status file and checkpoint store are outside every editable tree.
+use history.{valid_id}
+use receipt.{valid_alias,valid_operation}
+use projection.{valid_path}
+use host.{invoke}
+
+pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,fixed:Bool,
+                 allowed:WordMap,checks:WordMap,pins:Strings}
+pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap}
+pub type State = {plan:Plan,checkpoint:Bytes,recovery_note:Bytes,answer:Answer,status:Bytes,
+                  candidate:Bytes,results:Strings}
+
+pub fn working(plan:Plan,checkpoint note:Bytes)->State =
+  State(plan,checkpoint,note,Answer("working",note,word_map(),word_map()),"working","",strings())
+
+pub fn terminal(state:State)->Bool =
+  state.status!="preparing" && state.status!="working" && state.status!="checking"
+
+pub fn add_path(paths:WordMap,path:Bytes)->Result[Unit,Bytes] = {
+  if !valid_path(path) { return Err("invalid or reserved output path") }
+  if map_has(paths,path) { return Err("duplicate output path") }
+  map_put(paths,path,map_len(paths))
+  Ok()
+}
+
+pub fn selected(plan:Plan,answer:Answer)->Result[Unit,Bytes] = {
+  let outputs=answer.outputs
+  let removed=answer.deletions
+  if map_len(outputs)+map_len(removed)==0 { return Err("ready needs explicit outputs or deletions") }
+  for i in 0..map_len(outputs) {
+    if !map_has(plan.allowed,map_key(outputs,i)) { return Err("output outside grant") }
+  }
+  for i in 0..map_len(removed) {
+    let path=map_key(removed,i)
+    if !map_has(plan.allowed,path) { return Err("deletion outside grant") }
+    if map_has(outputs,path) { return Err("cannot both output and delete a path") }
+  }
+  if plan.fixed && (map_len(removed)!=0 || map_len(outputs)!=map_len(plan.allowed)) {
+    return Err("fixed outputs must match the whole grant")
+  }
+  Ok()
+}
+
+pub fn outcome(kind:Bytes)->Bool = kind=="partial" || kind=="report" ||
+  kind=="infeasible" || kind=="interrupted"
+
+pub fn verdict(plan:Plan,results:Strings)->Bytes = {
+  let mut status=if map_len(plan.checks)==0 then "unverified" else "passed"
+  for i in 0..map_len(plan.checks) {
+    let value=text_get(results,i)
+    if value=="" { return "checking" }
+    if value=="failed" { status="failed" }
+    else if value!="passed" && status!="failed" { status="unverified" }
+  }
+  status
+}
+
+// Checksum the compact local record independently of the v1 manifest.
+// NUL separates literal argument bytes, including filenames with newlines.
+fn field(dst:Buffer,value:Bytes)->Unit = {
+  buf_append(dst,value)
+  buf_push(dst,0)
+}
+
+fn paths(dst:Buffer,tag:Bytes,items:WordMap)->Unit = {
+  for i in 0..map_len(items) {
+    field(dst,tag)
+    field(dst,map_key(items,i))
+  }
+}
+
+fn spec(dst:Buffer,p:Plan)->Unit = {
+  field(dst,"yard-attempt-v1")
+  field(dst,p.key)
+  field(dst,p.job)
+  field(dst,p.base)
+  field(dst,p.parent)
+  field(dst,if p.fixed then "fixed" else "select")
+}
+
+fn request(dst:Buffer,a:Answer)->Unit = {
+  field(dst,a.kind)
+  field(dst,a.note)
+  paths(dst,"output",a.outputs)
+  paths(dst,"delete",a.deletions)
+}
+
+fn same_paths(a b:WordMap)->Bool = {
+  if map_len(a)!=map_len(b) { return false }
+  for i in 0..map_len(a) { if !map_has(b,map_key(a,i)) { return false } }
+  true
+}
+
+pub fn same_answer(a b:Answer)->Bool =
+  a.kind==b.kind && a.note==b.note &&
+  same_paths(a.outputs,b.outputs) && same_paths(a.deletions,b.deletions)
+
+fn payload(state:State)->Bytes = {
+  let dst=buffer()
+  let p=state.plan
+  spec(dst,p)
+  field(dst,state.checkpoint)
+  field(dst,state.status)
+  field(dst,state.candidate)
+  field(dst,p.origin)
+  field(dst,state.recovery_note)
+  request(dst,state.answer)
+  paths(dst,"allow",p.allowed)
+  for i in 0..map_len(p.checks) {
+    field(dst,"check")
+    field(dst,map_key(p.checks,i))
+    field(dst,text_get(p.pins,i))
+    field(dst,text_get(state.results,i))
+  }
+  buf_take_bytes(dst)
+}
+
+fn checksum(data:Bytes)->Result[Bytes,Bytes] = {
+  let reply=invoke("yard-io","hash","","","",data)?
+  if reply.len!=65 || reply[64]!=10 || !valid_id(reply[0..64]) { return Err("invalid record digest") }
+  Ok(reply)
+}
+
+pub fn same_plan(a b:Plan)->Bool = {
+  if a.key!=b.key || a.job!=b.job || a.base!=b.base || a.parent!=b.parent ||
+     a.origin!=b.origin || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
+     map_len(a.checks)!=map_len(b.checks) { return false }
+  // Check order is meaningful, declaration order of outputs is not.
+  for i in 0..map_len(a.checks) {
+    if map_key(a.checks,i)!=map_key(b.checks,i) || text_get(a.pins,i)!=text_get(b.pins,i) {
+      return false
+    }
+  }
+  true
+}
+
+// Leave enough room for the longest status and every pending verdict.
+pub fn fits(state:State)->Result[Unit,Bytes] = {
+  let mut reserve=65+16-state.status.len
+  for i in 0..map_len(state.plan.checks) {
+    if text_length(state.results,i)==0 { reserve=reserve+16 }
+  }
+  if payload(state).len+reserve>65536 { return Err("attempt record too large") }
+  Ok()
+}
+
+pub fn persist(state:State)->Result[Unit,Bytes] = {
+  fits(state)?
+  let data=payload(state)
+  let record=join_bytes(checksum(data)?,data)
+  let saved=invoke("yard-run","write","","","",record)?
+  if saved!="" { return Err("unexpected write response") }
+  Ok()
+}
+
+fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
+  let mut parts=Vec[Bytes]()
+  let mut first=0
+  while first<data.len decreases data.len-first {
+    let end=find_byte(data,first,0)
+    if end==data.len { return Err("truncated attempt") }
+    parts.push(data[first..end])
+    first=end+1
+  }
+  if parts.len<13 || parts[0]!="yard-attempt-v1" || parts[1]!=key ||
+     !valid_alias(key) || !valid_operation(parts[2]) || !valid_id(parts[3]) ||
+     (parts[4]!="" && !valid_alias(parts[4])) || (parts[5]!="fixed" && parts[5]!="select") ||
+     (parts[6]!="" && !valid_id(parts[6])) || (parts[8]!="" && !valid_id(parts[8])) ||
+     (parts[9]!="" && !valid_id(parts[9])) || (parts[9]!="" && parts[4]=="") {
+    return Err("invalid attempt header")
+  }
+  if parts[10].len>4096 || utf8_error(parts[10])!=parts[10].len ||
+     parts[12].len>4096 || utf8_error(parts[12])!=parts[12].len {
+    return Err("invalid note in attempt")
+  }
+  let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],parts[5]=="fixed",word_map(),word_map(),strings())
+  let answer=Answer(parts[11],parts[12],word_map(),word_map())
+  let results=strings()
+  let mut i=13
+  while i<parts.len decreases parts.len-i {
+    if parts.len-i<2 { return Err("truncated attempt option") }
+    let tag=parts[i]
+    let path=parts[i+1]
+    i=i+2
+    if tag=="check" then {
+      if parts.len-i<2 || path=="" || path[0]!=47 || !valid_id(parts[i]) || map_has(plan.checks,path) {
+        return Err("invalid check in attempt")
+      }
+      let j=map_len(plan.checks)
+      let value=parts[i+1]
+      if value!="" && (answer.kind!="ready" || (value!="passed" && value!="failed" &&
+                        value!="interrupted" && value!="unavailable")) {
+        return Err("invalid check result")
+      }
+      map_put(plan.checks,path,j)
+      text_set(plan.pins,j,parts[i])
+      text_set(results,j,value)
+      i=i+2
+    } else if tag=="allow" then add_path(plan.allowed,path)?
+    else if tag=="output" then add_path(answer.outputs,path)?
+    else if tag=="delete" then add_path(answer.deletions,path)?
+    else { return Err("unexpected attempt field") }
+  }
+  let state=State(plan,parts[6],parts[10],answer,parts[7],parts[8],results)
+  if state.answer.kind=="ready" then {
+    selected(plan,answer)?
+    if state.candidate=="" || state.status!=verdict(plan,results) { return Err("invalid verdict") }
+  } else {
+    if state.candidate!="" || map_len(answer.outputs)+map_len(answer.deletions)!=0 ||
+       (state.status=="preparing" && answer.kind!="working") ||
+       (answer.kind=="partial" && state.checkpoint=="") ||
+       (state.status!="preparing" && state.status!=answer.kind) ||
+       (answer.kind!="working" && !outcome(answer.kind)) { return Err("invalid attempt status") }
+  }
+  Ok(state)
+}
+
+pub fn load(record key:Bytes)->Result[State,Bytes] = {
+  if record=="" { return Err("attempt has no durable state") }
+  if record.len<65 || record.len>65536 { return Err("invalid attempt record size") }
+  let data=record[65..record.len]
+  if checksum(data)?!=record[0..65] { return Err("attempt record checksum mismatch") }
+  parse(data,key)
+}

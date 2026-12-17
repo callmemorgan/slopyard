@@ -4,6 +4,7 @@
 use store.{Store,get,verify,install,put_blob,snapshots}
 use workspace.{save}
 use history.{header}
+use projection.{project}
 
 pub fn exercise(store:Store)->Result[Unit,Bytes] = {
   let first=save(store,arg(0))?
@@ -28,6 +29,11 @@ pub fn exercise(store:Store)->Result[Unit,Bytes] = {
   print_bytes(get(store,"manifest",first)?)
   print_bytes(get(store,"manifest",second)?)
   print_bytes(get(store,"blob",arg(2))?)
+  // Reassemble one entry from the same fixture, leaving all others intact.
+  let mut names=Vec[Bytes]()
+  names.push("a-")
+  let none=Vec[Bytes]()
+  if project(store,arg(1),second,names,none)?!=second { return Err("projection changed a no-op") }
   Ok()
 }
 

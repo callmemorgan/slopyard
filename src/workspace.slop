@@ -18,8 +18,9 @@ fn save_batch(store:Store,root:Bytes,tree:PathTree,prefix first count:usize,dst:
 
 // Refuse the whole input rather than silently omitting files. The local
 // bootstrap format has no private or encrypted layer.
-fn reserved(name:Bytes)->Bool =
-  name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.")
+pub fn reserved(name:Bytes)->Bool =
+  name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.") ||
+  name==".yard-runs-v1" || name==".yard-attempt-v1"
 
 pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] = {
   let root=trim_slashes(raw)

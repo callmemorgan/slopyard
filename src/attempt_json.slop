@@ -1,0 +1,150 @@
+// Human-readable paths when possible. Keep non-UTF-8 POSIX names lossless.
+use attempt.{State,Answer,Plan,outcome,selected,add_path,terminal}
+use json.{at,advance,member,object_start,string,skip_space,read_json}
+use history.{hex_path}
+
+fn quote(dst:Buffer,value:Bytes)->Unit = {
+  let digits="0123456789abcdef"
+  buf_push(dst,34)
+  for i in 0..value.len {
+    let c=value[i]
+    if c<32 {
+      buf_append(dst,"\\u00")
+      buf_push(dst,digits[widen(c)/16])
+      buf_push(dst,digits[widen(c)%16])
+    } else {
+      if c==34 || c==92 { buf_push(dst,92) }
+      buf_push(dst,c)
+    }
+  }
+  buf_push(dst,34)
+}
+
+fn path(dst:Buffer,value:Bytes)->Unit = {
+  if utf8_error(value)==value.len then quote(dst,value)
+  else {
+    buf_append(dst,"{\"path_hex\":\"")
+    hex_path(dst,value)
+    buf_append(dst,"\"}")
+  }
+}
+
+fn optional(dst:Buffer,value:Bytes)->Unit = {
+  if value=="" then buf_append(dst,"null") else quote(dst,value)
+}
+
+fn paths(dst:Buffer,names:WordMap)->Unit = {
+  buf_push(dst,91)
+  for i in 0..map_len(names) {
+    if i>0 { buf_push(dst,44) }
+    path(dst,map_key(names,i))
+  }
+  buf_push(dst,93)
+}
+
+// Stable on redelivery, even after workspace cleanup. The workspace name
+// is relative to the runner root. Its existence is never a completion signal.
+pub fn render(state:State)->Bytes = {
+  let p=state.plan
+  let answer=state.answer
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"attempt.v1\",\"attempt\":")
+  quote(dst,p.key)
+  buf_append(dst,",\"job\":")
+  quote(dst,p.job)
+  buf_append(dst,",\"base\":")
+  quote(dst,p.base)
+  buf_append(dst,",\"from\":")
+  optional(dst,p.parent)
+  buf_append(dst,",\"resumed_from\":")
+  optional(dst,p.origin)
+  buf_append(dst,",\"workspace\":")
+  if p.parent!="" && p.origin=="" then buf_append(dst,"null")
+  else quote(dst,join_bytes(p.key,"/work"))
+  buf_append(dst,",\"checkpoint\":")
+  optional(dst,state.checkpoint)
+  buf_append(dst,",\"checkpoint_note\":")
+  optional(dst,state.recovery_note)
+  buf_append(dst,",\"fixed\":")
+  buf_append(dst,if p.fixed then "true" else "false")
+  buf_append(dst,",\"allowed\":")
+  paths(dst,p.allowed)
+  buf_append(dst,",\"kind\":")
+  quote(dst,answer.kind)
+  buf_append(dst,",\"note\":")
+  optional(dst,answer.note)
+  buf_append(dst,",\"outputs\":")
+  paths(dst,answer.outputs)
+  buf_append(dst,",\"deletions\":")
+  paths(dst,answer.deletions)
+  buf_append(dst,",\"candidate\":")
+  optional(dst,state.candidate)
+  buf_append(dst,",\"status\":")
+  quote(dst,state.status)
+  buf_append(dst,",\"terminal\":")
+  buf_append(dst,if terminal(state) then "true" else "false")
+  buf_append(dst,",\"checks\":[")
+  for i in 0..map_len(p.checks) {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,"{\"program\":")
+    path(dst,map_key(p.checks,i))
+    buf_append(dst,",\"sha256\":")
+    quote(dst,text_get(p.pins,i))
+    buf_append(dst,",\"result\":")
+    optional(dst,text_get(state.results,i))
+    buf_push(dst,125)
+  }
+  buf_append(dst,"]}\n")
+  buf_take_bytes(dst)
+}
+
+// Worker-facing protocol. Unknown and duplicate fields are errors, so an
+// extension cannot accidentally widen the set of files a task returns.
+fn list(data:Bytes,start:usize,names:WordMap)->Result[usize,Bytes] = {
+  if !at(data,start,91) { return Err("expected a path array") }
+  let mut i=skip_space(data,start+1)
+  if at(data,i,93) { return Ok(i+1) }
+  while i<data.len decreases data.len-i {
+    let item=string(data,i)?
+    add_path(names,item.value)?
+    i=skip_space(data,item.next)
+    if at(data,i,93) { return Ok(i+1) }
+    if !at(data,i,44) { return Err("expected , or ] in path list") }
+    i=skip_space(data,i+1)
+  }
+  Err("unterminated path array")
+}
+
+pub fn read_answer(plan:Plan)->Result[Answer,Bytes] = {
+  let data=read_json(32768)?
+  let seen=word_map()
+  let mut kind=""
+  let mut note=""
+  let outputs=word_map()
+  let deletes=word_map()
+  let mut step=object_start(data,skip_space(data,0))?
+  while step.more decreases data.len-step.next {
+    let name=member(data,step.next)?
+    if map_has(seen,name.value) { return Err("duplicate result field") }
+    map_put(seen,name.value,1)
+    if name.value=="outputs" || name.value=="deletions" {
+      let names=if name.value=="outputs" then outputs else deletes
+      let end=list(data,name.next,names)?
+      step=advance(data,end)?
+    } else if name.value=="kind" || name.value=="note" {
+      let text=string(data,name.next)?
+      if name.value=="kind" { kind=text.value } else { note=text.value }
+      step=advance(data,text.next)?
+    } else { return Err("unknown result field") }
+  }
+  if skip_space(data,step.next)!=data.len { return Err("trailing result data") }
+  if note.len>4096 { return Err("note exceeds 4096 bytes") }
+  let explicit=map_has(seen,"outputs") || map_has(seen,"deletions")
+  if kind=="ready" {
+    let a=Answer(kind,note,if plan.fixed && !explicit then plan.allowed else outputs,deletes)
+    selected(plan,a)?
+    return Ok(a)
+  }
+  if !outcome(kind) || explicit { return Err("expected a result kind with no outputs") }
+  Ok(Answer(kind,note,outputs,deletes))
+}

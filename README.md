@@ -1,13 +1,14 @@
 # Yard
 
-Yard is an experimental local version store for software agents, built with [Slop](https://github.com/callmemorgan/sloplang). One worker can capture a source tree and hand a receipt to its replacement. The replacement can verify the exact snapshot and restore it without the original checkout. Yard can even store the source of its own compiler and recover it using a standalone C reader.
+Yard is an experimental local version store for software agents, built with [Slop](https://github.com/callmemorgan/sloplang). Give eight agents the same starting snapshot and each gets an independent directory. Each agent edits ordinary files. A runner builds a candidate from the selected outputs, checks it in a fresh directory, and remembers the result after the workspace is gone.
 
 A save takes a directory and returns one immutable snapshot ID. Identical trees produce the same ID even in different working directories. Changes to file bytes, executable bits, names, links or empty directories produce different IDs. Restore writes to a new directory. There is no repository initialization, staging area or current branch.
 
-**Early development.** Work with disposable, quiet source trees and keep independent backups. The store is local and unencrypted. Yard refuses inputs named `.git`, `.yard`, `.env` or `.env.*`. It does not detect sensitive data elsewhere or apply ignore files. Private history and remote publication are future work.
+**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Storage is local and unencrypted. Capture refuses `.git`, `.yard`, `.env`, `.env.*` and Yard's two runner markers. It does not detect sensitive data elsewhere or apply ignore files.
 
 ## Project status
 
+- [Milestone 2](docs/milestone-2.md) implements isolated workspaces, recoverable attempts, scoped results and independent checks. A passing candidate still needs a separate decision before anyone adopts it.
 - [Milestone 1.5](docs/milestone-1.5.md) implements local handoffs and explicit policy checks. The v1 snapshot format and the original six commands keep their existing output.
 - [Git endpoints and migration](docs/git-endpoints.md) explains what a Git client could see, what migration could preserve and how overlapping projects could accept changes.
 
@@ -21,7 +22,33 @@ make
 make check
 ```
 
-`make toolchain` fetches the [pinned Slop revision](slop.version), builds it in `.toolchain/sloplang` and runs its native checks. For an existing built checkout, skip the download and pass `SLOP_DIR=/path/to/sloplang` to Make. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter. The compiled commands run without a Slop installation. Keep `yard`, `yard-io` and `yard-recover` together.
+`make toolchain` fetches the [pinned Slop revision](slop.version), builds it in `.toolchain/sloplang` and runs its native checks. For an existing built checkout, skip the download and pass `SLOP_DIR=/path/to/sloplang` to Make. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter. The compiled commands run without a Slop installation. Keep `yard`, `yard-io`, `yard-recover` and `yard-run` together. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
+
+## Try an agent workspace
+
+Run this from a built Yard checkout. The runner chooses one permitted output and an external check. The worker can leave scratch files behind.
+
+```sh
+set -eu
+d=$(mktemp -d)
+mkdir "$d/input"
+printf 'before\n' > "$d/input/value"
+base=$(./yard save "$d/store" "$d/input")
+printf '%s\n' '#!/bin/sh' 'test "$(cat value)" = after && test ! -e scratch' > "$d/check"
+chmod +x "$d/check"
+./yard start "$d/store" "$d/runs" try-1 example "$base" --allow value --check "$d/check"
+
+# These two file writes stand in for the worker.
+printf 'after\n' > "$d/runs/try-1/work/value"
+printf 'experiment\n' > "$d/runs/try-1/work/scratch"
+
+printf '%s\n' '{"kind":"ready","outputs":["value"]}' |
+    ./yard finish "$d/store" "$d/runs" try-1
+./yard clean "$d/store" "$d/runs" try-1
+./yard status "$d/store" "$d/runs" try-1
+```
+
+Look for `"terminal":true` and `"status":"passed"`. The candidate ID still restores the changed file after cleanup. The check saw no `scratch`. For a predetermined output, use `--fixed value` and let the runner submit `ready` on normal task completion. See [checkpoint, recovery and retry examples](docs/milestone-2.md).
 
 ## Try a round trip
 
@@ -85,7 +112,7 @@ The standalone reader needs only [native/recover.c](native/recover.c), a C toolc
 make bootstrap
 ```
 
-This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. The independent reader restores each tree. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs from clean sources and verify both original receipts.
+This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. The independent reader restores each tree. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task started by the earlier binary.
 
 The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. The ID alone contains no source bytes. Keep the store as well if you need offline recovery.
 
@@ -96,5 +123,6 @@ Run `make check-v1` from a checkout containing the original Yard commit to exerc
 - The [Slop CLI](src/yard.slop) delegates runner policy and receipts to [handoff](src/handoff.slop). [Workspace](src/workspace.slop) traverses inputs. [History](src/history.slop) encodes manifests and compares their sorted entries.
 - The [store](src/store.slop) handles immutable objects. The [file bridge](src/files.slop) schedules up to eight [native writers](native/io.c) at a time. Slop records their results in path order.
 - The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses its v1 decoder to check the manifest and referenced blobs before installation.
+- The [Slop runner](src/runner.slop) controls attempts and [selects outputs](src/projection.slop). The native helpers provide [durable file operations](native/session.c) and [verifier execution](native/check.c).
 
 A completed manifest is the unit of visibility. An interrupted save may leave unreferenced blobs. Filesystem traversal does not freeze other writers, and reads assume an immutable store. This milestone does not implement automatic capture, distributed synchronization, encryption, sandboxing or semantic merge.
