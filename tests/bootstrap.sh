@@ -47,6 +47,12 @@ save_snapshot() {
     printf '%s\n' "$id"
 }
 
+handoff() {
+    local label=$1 source=$2
+    "$project/yard" capture "$store" "$source" bootstrap "$label" > "$tmp/$label.json"
+    "$project/yard" resolve "$store" bootstrap "$label" < "$tmp/$label.json"
+}
+
 write_modes() {
     local root=$1
 
@@ -101,8 +107,8 @@ for tool in git python python3; do
     fi
 done
 
-slop_id=$(save_snapshot "$project/yard" "$pristine_slop")
-yard_id=$(save_snapshot "$project/yard" "$pristine_yard")
+slop_id=$(handoff slop "$pristine_slop")
+yard_id=$(handoff yard "$pristine_yard")
 "$project/yard-recover" restore "$store" "$slop_id" "$restored_slop"
 "$project/yard-recover" restore "$store" "$yard_id" "$restored_yard"
 compare_trees slop "$pristine_slop" "$restored_slop"
@@ -119,5 +125,7 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 [[ $new_yard_id == "$yard_id" ]] || fail "rebuilt Yard changed the Yard snapshot ID"
 "$rebuilt_yard" verify "$store" "$slop_id"
 "$rebuilt_yard" verify "$store" "$yard_id"
+"$rebuilt_yard" resolve "$store" bootstrap slop "$slop_id" < "$tmp/slop.json"
+"$rebuilt_yard" resolve "$store" bootstrap yard "$yard_id" < "$tmp/yard.json"
 
 printf 'Bootstrap round trip passed.\nSlop: %s\nYard: %s\n' "$slop_id" "$yard_id"

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +14,8 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+int yard_validate(int blobs, int fd, const char *id);
 
 static int find_directory(int parent, const char *name)
 {
@@ -162,15 +165,21 @@ static int publish(int tmp, int dir, const char *id)
     return rc;
 }
 
-static void install(int dir, int in, const char *target, const struct stat *file, char id[65])
+static void install(int dir, int in, const char *target, const struct stat *file,
+                    int dependencies, char id[65])
 {
     /* The inode stays unnamed until complete, even if the process is killed. */
-    int tmp = openat(dir, ".", O_TMPFILE | O_WRONLY, 0600);
+    int tmp = openat(dir, ".", O_TMPFILE | O_RDWR, 0600);
     if (tmp < 0)
         err(1, "create object");
     digest(in, target, tmp, id);
     if (file)
         check_unchanged(in, file);
+    if (dependencies >= 0) {
+        int status = yard_validate(dependencies, tmp, id);
+        if (status)
+            errx(status, "%s", status == 3 ? "missing blob" : "invalid manifest or blob");
+    }
     if (fchmod(tmp, 0400) < 0 || fsync(tmp) < 0)
         err(1, "finish object");
     if (publish(tmp, dir, id) < 0) {
@@ -211,7 +220,7 @@ static void put(int blobs, int parent, char *path)
         puts("d -");
     } else if (S_ISREG(st.st_mode)) {
         int in = regular(parent, name, &st);
-        install(blobs, in, NULL, &st, id);
+        install(blobs, in, NULL, &st, -1, id);
         close(in);
         printf("%c %s\n", st.st_mode & 0111 ? 'x' : 'f', id);
     } else if (S_ISLNK(st.st_mode)) {
@@ -230,7 +239,7 @@ static void put(int blobs, int parent, char *path)
             if (*p)
                 p++;
         }
-        install(blobs, -1, target, NULL, id);
+        install(blobs, -1, target, NULL, -1, id);
         printf("l %s\n", id);
     } else {
         errx(1, "unsupported file type: %s", name);
@@ -243,15 +252,28 @@ int main(int argc, char **argv)
     bool initializing = argc == 4 && !strcmp(argv[1], "init");
     bool putting = argc == 5 && !strcmp(argv[1], "put");
     bool sealing = argc == 3 && !strcmp(argv[1], "seal");
-    if (!initializing && !putting && !sealing)
-        errx(1, "usage: yard-io init STORE ROOT | put STORE ROOT RELPATH | seal STORE");
+    bool storing = argc == 3 && !strcmp(argv[1], "blob");
+    bool opening = argc == 3 && !strcmp(argv[1], "open");
+    bool hashing = argc == 2 && !strcmp(argv[1], "hash");
+    if (!initializing && !putting && !sealing && !storing && !opening && !hashing)
+        errx(1, "usage: yard-io init STORE ROOT | put STORE ROOT RELPATH | "
+                "seal STORE | blob STORE | open STORE | hash");
 
-    if (sealing) {
+    if (hashing) {
+        char id[65];
+        digest(STDIN_FILENO, NULL, -1, id);
+        puts(id);
+    } else if (sealing || storing || opening) {
         int store = directory(AT_FDCWD, argv[2]);
         int snapshots = directory(store, "snapshots");
-        char id[65];
-        install(snapshots, STDIN_FILENO, NULL, NULL, id);
-        puts(id);
+        int blobs = directory(store, "blobs");
+        if (!opening) {
+            char id[65];
+            install(sealing ? snapshots : blobs, STDIN_FILENO, NULL, NULL,
+                    sealing ? blobs : -1, id);
+            puts(id);
+        }
+        close(blobs);
         close(snapshots);
         close(store);
     } else {

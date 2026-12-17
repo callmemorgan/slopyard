@@ -1,0 +1,4 @@
+use store.{local}
+use contract.{exercise,finish}
+
+fn main()->usize = finish(exercise(local(arg(3))))

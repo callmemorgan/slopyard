@@ -1,0 +1,37 @@
+use std.process.{batch,enqueue,run_batch}
+use store.{Store}
+use host.{invoke,helper,response}
+
+// Filesystem operations stay outside the object API. For local input, the
+// helper can stream a file straight into the same installer as put_blob.
+pub fn prepare(store:Store,root:Bytes)->Result[Unit,Bytes] = {
+  let initialized=invoke("yard-io","init",store.path,root,"","")?
+  if initialized!="" { return Err("unexpected init response") }
+  Ok()
+}
+
+// The local helper streams each source into a blob. Only the kind and ID
+// need to travel through Slop's bounded subprocess output buffer.
+pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes])->Result[Vec[Bytes],Bytes] = {
+  let writer=helper("yard-io")?
+  let mut jobs=batch()
+  for i in 0..paths.len {
+    let mut args=Vec[Bytes]()
+    args.push(writer)
+    args.push("put")
+    args.push(store.path)
+    args.push(root)
+    args.push(paths[i])
+    enqueue(mut jobs,args,"")
+  }
+  let results=run_batch(jobs,0)
+  let mut replies=Vec[Bytes]()
+  for i in 0..results.len {
+    let reply=response(results[i],"put")?
+    replies.push(reply)
+  }
+  Ok(move(replies))
+}
+
+pub fn restore(store:Store,id dest:Bytes)->Result[Bytes,Bytes] =
+  invoke("yard-recover","restore",store.path,id,dest,"")

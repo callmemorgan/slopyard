@@ -1,0 +1,152 @@
+use std.process.{Status,capture}
+use history.{header,valid_id}
+
+// In-memory test double for the store module. Stage it as store.slop in
+// place of src/store.slop. Object bytes live in one Strings handle, indexed
+// by slot. The maps hold ID -> slot, so blobs and manifests never mix.
+// Keys and texts are copied into the handles' lifetime by map_put and
+// text_set, so create the store outside any scratch block.
+pub type Store = {blobs:WordMap,manifests:WordMap,data:Strings,state:WordMap}
+
+pub fn memory()->Store = {
+  let state=word_map()
+  map_put(state,"interrupt",0)
+  Store(word_map(),word_map(),strings(),state)
+}
+
+// A persistent switch around manifest visibility: "before" fails every
+// install before the manifest is stored, "after" stores it and then fails,
+// "" restores normal behavior. Any other value fails every install.
+pub fn interrupt(store:Store,when:Bytes)->Unit = {
+  let code=if when=="" then 0 else if when=="before" then 1 else if when=="after" then 2 else 3
+  map_put(store.state,"interrupt",code)
+}
+
+pub fn tool(in args:Vec[Bytes],input:Bytes)->Result[Bytes,Bytes] = {
+  let reply=capture(args,input)
+  match reply.status {
+    Exited(code) => if code==0 then Ok(reply.stdout) else Err(join_bytes("tool failed: ",args[0])),
+    Signalled(signal) => Err("tool was interrupted"),
+    LaunchError(code) => Err(join_bytes("cannot launch ",args[0])),
+    CaptureError(code) => Err("cannot capture tool output"),
+    TimedOut => Err("tool timed out"),
+    OutputLimit => Err("tool output limit exceeded")
+  }
+}
+
+fn digest(data:Bytes)->Result[Bytes,Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push("/usr/bin/sha256sum")
+  let reply=tool(args,data)?
+  if reply.len!=68 || reply[64..68]!="  -\n" || !valid_id(reply[0..64]) { return Err("invalid digest") }
+  Ok(reply[0..64])
+}
+
+// Store bytes under id once. A second copy must be byte-identical.
+fn keep(store:Store,names:WordMap,id data:Bytes)->Result[Unit,Bytes] = {
+  if map_has(names,id) {
+    if text_get(store.data,map_get(names,id))!=data { return Err("corrupt object") }
+    return Ok()
+  }
+  let slot=map_len(store.blobs)+map_len(store.manifests)
+  text_set(store.data,slot,data)
+  map_put(names,id,slot)
+  Ok()
+}
+
+fn lookup(store:Store,names:WordMap,id:Bytes)->Result[Bytes,Bytes] = {
+  if !valid_id(id) { return Err("invalid object ID") }
+  if !map_has(names,id) { return Err("missing object") }
+  let data=text_get(store.data,map_get(names,id))
+  if digest(data)?!=id { return Err("invalid object digest") }
+  Ok(data)
+}
+
+fn hex_digit(c:u8)->Bool = (c>=48 && c<=57) || (c>=97 && c<=102)
+
+// Line shape and blob dependencies only. Ordering, parents and path
+// safety stay with the independent reader. Rehash each referenced blob.
+fn check(store:Store,manifest:Bytes)->Result[Unit,Bytes] = {
+  if !starts_with(manifest,0,header()) { return Err("invalid manifest header") }
+  let mut start=header().len
+  while start<manifest.len decreases manifest.len-start {
+    let end=find_byte(manifest,start,10)
+    if end==manifest.len { return Err("unterminated manifest record") }
+    let line=manifest[start..end]
+    if line.len<4 { return Err("short record") }
+    let space=find_byte(line,2,32)
+    if !contains("dfxl",line[0]) || line[1]!=32 || space==line.len {
+      return Err("invalid manifest record")
+    }
+    let id=line[2..space]
+    let path=line[space+1..line.len]
+    if path=="" || path.len%2!=0 { return Err("invalid manifest path") }
+    for i in 0..path.len {
+      if !hex_digit(path[i]) { return Err("invalid manifest path") }
+    }
+    if line[0]==100 then {
+      if id!="-" { return Err("invalid directory record") }
+    } else {
+      if !valid_id(id) { return Err("invalid blob ID") }
+      if !map_has(store.blobs,id) { return Err("manifest references a missing blob") }
+      if digest(text_get(store.data,map_get(store.blobs,id)))?!=id {
+        return Err("invalid blob digest")
+      }
+    }
+    start=end+1
+  }
+  Ok()
+}
+
+pub fn put_blob(store:Store,data:Bytes)->Result[Bytes,Bytes] = {
+  let id=digest(data)?
+  keep(store,store.blobs,id,data)?
+  Ok(id)
+}
+
+pub fn install(store:Store,manifest:Bytes)->Result[Bytes,Bytes] = {
+  check(store,manifest)?
+  let id=digest(manifest)?
+  let when=map_get(store.state,"interrupt")
+  if when==3 { return Err("invalid interrupt switch") }
+  if when==1 { return Err("interrupted before manifest installation") }
+  keep(store,store.manifests,id,manifest)?
+  if when==2 { return Err("interrupted after manifest installation") }
+  Ok(id)
+}
+
+// Insertion sort of the IDs. The store stays small in tests.
+pub fn snapshots(store:Store)->Result[Bytes,Bytes] = {
+  let names=store.manifests
+  let order=words(0)
+  for i in 0..map_len(names) {
+    word_push(order,i)
+    let mut j=i
+    while j>0 && compare_bytes(map_key(names,word_get(order,j-1)),map_key(names,word_get(order,j)))==2 decreases j {
+      let previous=word_get(order,j-1)
+      word_set(order,j-1,word_get(order,j))
+      word_set(order,j,previous)
+      j=j-1
+    }
+  }
+  let output=buffer()
+  for i in 0..word_len(order) {
+    buf_append(output,map_key(names,word_get(order,i)))
+    buf_push(output,10)
+  }
+  Ok(buf_take_bytes(output))
+}
+
+pub fn verify(store:Store,id:Bytes)->Result[Unit,Bytes] = {
+  let manifest=lookup(store,store.manifests,id)?
+  check(store,manifest)
+}
+
+pub fn get(store:Store,kind id:Bytes)->Result[Bytes,Bytes] = {
+  if kind=="manifest" {
+    verify(store,id)?
+    return lookup(store,store.manifests,id)
+  }
+  if kind=="blob" { return lookup(store,store.blobs,id) }
+  Err("invalid object kind")
+}

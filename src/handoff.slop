@@ -1,0 +1,71 @@
+use receipt.{valid_alias,valid_operation,encode,decode}
+use store.{Store,verify}
+use workspace.{save}
+
+// These are independent requirements, even though the local backend currently
+// supports only one value for each. Nothing may be silently weakened.
+fn policy(in options:Vec[Bytes])->Result[Unit,Bytes] = {
+  let seen=word_map()
+  for i in 0..options.len {
+    let option=options[i]
+    let sep=find_byte(option,0,61)
+    let key=option[0..sep]
+    if sep==option.len || sep==0 { return Err("expected policy key=value") }
+    if map_has(seen,key) { return Err("duplicate policy key") }
+    map_put(seen,key,1)
+    let allowed=if key=="tracking" then "explicit"
+      else if key=="storage" then "local"
+      else if key=="encryption" || key=="sync" || key=="publication" then "none"
+      else if key=="access" then "os"
+      else if key=="retention" then "keep"
+      else ""
+    if allowed=="" { return Err("unknown policy key") }
+    if option[sep+1..option.len]!=allowed { return Err(join_bytes("unsupported policy for ",key)) }
+  }
+  Ok()
+}
+
+fn labels(alias operation:Bytes)->Result[Unit,Bytes] = {
+  if !valid_alias(alias) { return Err("invalid store alias") }
+  if !valid_operation(operation) { return Err("invalid operation key") }
+  Ok()
+}
+
+pub fn capture(store:Store,root alias operation:Bytes,in options:Vec[Bytes])->Result[Bytes,Bytes] = {
+  labels(alias,operation)?
+  policy(options)?
+  let id=save(store,root)?
+  // The manifest may already be visible if this check or the reply fails.
+  verify(store,id)?
+  encode(alias,operation,id)
+}
+
+fn read_receipt()->Result[Bytes,Bytes] = {
+  let input=open_input("-")
+  let dst=buffer()
+  let limit=4096
+  let mut left=limit+1
+  while left>0 decreases left {
+    let chunk=input_chunk(input,left)
+    if chunk.len==0 {
+      if input_error(input)!=0 { return Err("cannot read receipt") }
+      return Ok(buf_take_bytes(dst))
+    }
+    buf_append(dst,chunk)
+    left=left-chunk.len
+  }
+  input_close(input)
+  Err("receipt exceeds 4096 bytes")
+}
+
+// The runner supplies the expected alias, operation and (on redelivery)
+// the first recorded ID. Never derive a filesystem path from a receipt.
+pub fn resolve(store:Store,alias operation prior:Bytes)->Result[Bytes,Bytes] = {
+  labels(alias,operation)?
+  let receipt=decode(read_receipt()?)?
+  if receipt.alias!=alias { return Err("unavailable store alias") }
+  if receipt.operation!=operation { return Err("unexpected operation key") }
+  if prior!="" && prior!=receipt.id { return Err("conflicting snapshot for operation") }
+  verify(store,receipt.id)?
+  Ok(join_bytes(receipt.id,"\n"))
+}

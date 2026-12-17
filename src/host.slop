@@ -1,0 +1,37 @@
+use std.process.{Status,Report,capture}
+
+// Locate the two native helpers beside this executable, never in the
+// directory being captured. Arguments and file contents bypass the shell.
+pub fn helper(tool:Bytes)->Result[Bytes,Bytes] = {
+  let exe=real_path("/proc/self/exe")
+  let slash=rfind_byte(exe,exe.len,47)
+  if slash==exe.len { return Err("cannot find Yard executable") }
+  Ok(join_bytes(exe[0..slash+1],tool))
+}
+
+pub fn response(reply:Report,op:Bytes)->Result[Bytes,Bytes] = {
+  match reply.status {
+    Exited(code) => {
+      if code==0 { return Ok(reply.stdout) }
+      err_bytes(reply.stderr)
+      if code==3 { return Err("missing object") }
+      Err(join_bytes("helper failed during ",op))
+    },
+    LaunchError(code) => Err(join_bytes("cannot launch helper for ",op)),
+    CaptureError(code) => Err("cannot capture helper output"),
+    Signalled(signal) => Err("helper was interrupted"),
+    TimedOut => Err("helper timed out"),
+    OutputLimit => Err("helper output limit exceeded")
+  }
+}
+
+pub fn invoke(tool op store first second input:Bytes)->Result[Bytes,Bytes] = {
+  let path=helper(tool)?
+  let mut args=Vec[Bytes]()
+  args.push(path)
+  args.push(op)
+  if store!="" { args.push(store) }
+  if first!="" { args.push(first) }
+  if second!="" { args.push(second) }
+  response(capture(args,input),op)
+}

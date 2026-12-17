@@ -25,7 +25,7 @@ class Queries(unittest.TestCase):
             [YARD, *args], cwd=self.root, capture_output=True, timeout=20, check=False
         )
         if fail:
-            self.assertGreater(result.returncode, 0, args)
+            self.assertEqual(result.returncode, 1, args)
             self.assertEqual(result.stdout, b"")
             self.assertTrue(result.stderr)
         else:
@@ -131,6 +131,7 @@ class Queries(unittest.TestCase):
             self.yard("restore", self.store, oid, dest, fail=True)
             self.assertFalse(dest.exists())
         self.yard("save", alias, self.root, fail=True)
+        self.yard("list", alias, fail=True)
         self.yard("save", self.store, self.store / "blobs", fail=True)
         self.yard("save", self.store, self.store / "snapshots", fail=True)
         self.yard("verify", alias, oid, fail=True)

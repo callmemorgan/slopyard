@@ -91,7 +91,7 @@ The first writable design should expose a dedicated proposal ref. A successful p
 
 ## Compatibility fixtures
 
-These are future adapter acceptance cases, separate from the native test suite. The first row's snapshot behavior is executable above.
+These are future adapter acceptance cases, separate from the native test suite. Run `make check-git` for the first row’s snapshot behavior, or try the example above.
 
 | Fixture | Required observation |
 | --- | --- |

@@ -10,7 +10,7 @@ CRYPTO_LIBDIR ?= $(shell $(PKG_CONFIG) --variable=libdir libcrypto)
 CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
-.PHONY: all toolchain check bootstrap clean FORCE
+.PHONY: all toolchain check check-stores check-v1 check-git bootstrap clean FORCE
 all: yard yard-io yard-recover
 
 # Network access is restricted to this explicit opt-in step.
@@ -37,15 +37,44 @@ yard: FORCE
 	cp -R "$(SLOP_DIR)/std" "$$stage/"; cp src/*.slop "$$stage/"; \
 	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/yard.slop" -o "$@"
 
-yard-io: native/io.c
-	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $< $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+yard-io: native/io.c native/recover.c
+	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) -DYARD_WRITER $^ $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
 
 yard-recover: native/recover.c
 	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $< $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
 
-check: all
+check: all check-stores
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
+	$(PYTHON) tests/handoff.py
+
+# Exercise the same Slop capture code with two implementations of store.
+# Only the temporary test stage can see the in-memory implementation.
+check-stores: all
+	@set -eu; stage=$$(mktemp -d build/stores.XXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	cp -R "$(SLOP_DIR)/std" "$$stage/"; \
+	cp src/*.slop tests/contract.slop tests/disk.slop tests/driver.slop "$$stage/"; \
+	ln -s ../../yard-io ../../yard-recover "$$stage/"; \
+	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/disk.slop" -o "$$stage/disk"; \
+	cp tests/memory.slop "$$stage/store.slop"; \
+	cp tests/files.slop "$$stage/"; \
+	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/driver.slop" -o "$$stage/memory"; \
+	$(PYTHON) tests/storage.py "$$stage"
+
+check-git: all
+	bash tests/git-boundary.sh
+
+# Only preparation needs project history. Exercise the original single-file
+# reader against new saves with no Git, Slop or other tools on PATH.
+check-v1: all
+	@set -eu; stage=$$(mktemp -d build/original.XXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	git show 961e0f11a62c38dac0d3b82a00cae88a44a8c969:native/recover.c > "$$stage/recover.c"; \
+	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) "$$stage/recover.c" \
+	  $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o "$$stage/reader"; \
+	python=$$(command -v "$(PYTHON)"); \
+	PATH= YARD_V1_READER="$$stage/reader" "$$python" tests/roundtrip.py
 
 bootstrap: all
 	bash tests/bootstrap.sh "$(SLOP_DIR)"

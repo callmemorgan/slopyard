@@ -1,12 +1,31 @@
 # Milestone 1.5 — a reliable handoff between agents
 
-**Proposal for the next release.** The [current commands](../README.md) and [v1 snapshot format](format.md) remain the baseline. This document defines work to do before automatic workspaces. It adds no commands today.
+**Implemented for local stores.** A runner can hand off the exact source tree after a worker disappears. The replacement needs a trusted receipt, the expected job and store names, and access to the stored bytes. It can restore into a new directory without the original checkout, compiler or conversation.
 
-A worker finishes a task and disappears. Its replacement must be able to find the exact input tree, verify it and restore it into a fresh directory without the first worker's checkout, compiler or conversation. The handoff must work even if two workers produced identical bytes.
+A [v1 snapshot](format.md) identifies a tree. A receipt associates an operation with that tree. Two workers can produce different receipts for identical bytes. Their snapshot ID stays the same.
 
-## The handoff
+## Run a handoff
 
-Suppose two jobs capture the same clean Slop source into local store `builds`. They produce one snapshot ID. Each job can report that result independently. Here is the proposed record for the first job, using the [pinned compiler snapshot](../slop.snapshot).
+Run from a built Yard checkout. The runner chooses a store alias and operation key. Each worker gets the local store path from the runner, independently of the receipt. Use real directories for source, store and destination parents. Yard refuses symlinks in these paths, including intermediate components.
+
+```sh
+set -eu
+d=$(mktemp -d)
+mkdir "$d/source"
+printf 'hello\n' > "$d/source/message"
+./yard capture "$d/store" "$d/source" builds build-17/attempt-1 > "$d/receipt.json"
+
+# Another worker has access only to the receipt and a copy of the store.
+cp -R "$d/store" "$d/copy"
+id=$(./yard resolve "$d/copy" builds build-17/attempt-1 < "$d/receipt.json")
+./yard-recover restore "$d/copy" "$id" "$d/next"
+cat "$d/next/message"
+
+# On redelivery the runner supplies the ID it has already accepted.
+./yard resolve "$d/copy" builds build-17/attempt-1 "$id" < "$d/receipt.json"
+```
+
+`capture` saves the tree and verifies the installed snapshot before writing a single compact JSON object and LF. For example, a capture of the [pinned compiler source](../slop.snapshot) would produce this record, shown expanded.
 
 ```json
 {
@@ -20,82 +39,64 @@ Suppose two jobs capture the same clean Slop source into local store `builds`. T
 }
 ```
 
-The runner assigns the operation key within its own scope and resolves the store alias using local configuration. Neither field enters the manifest. The ID identifies the bytes. It grants no access and promises no particular location. A replacement worker that cannot resolve the store reports it unavailable. It must never substitute a newer snapshot.
+`resolve STORE ALIAS OPERATION [PRIOR_ID]` reads a single JSON object from stdin through EOF, up to 4096 bytes including whitespace. It accepts reordered fields and JSON string escapes. Unknown, duplicate or missing fields, unsupported versions, extra input and mismatched labels fail. Store aliases and operation keys are case-sensitive ASCII tokens of 1–128 bytes. Both start with a letter or digit. The remaining characters can also include `.`, `_` and `-`. Operation keys can include `/` after the first character. Yard never interprets either token as a path.
 
-For an already populated store, the receiving side works today. Run from the Yard checkout with `STORE` set to a store containing that snapshot and `DEST` set to a new directory under an existing parent.
+The runner assigns operation keys within its own scope. It must reject an alias it cannot resolve. Supply the expected labels independently of the incoming message. A successful `resolve` verifies the manifest and every referenced blob in the selected store and prints the ID plus LF. A missing store or object during verification returns status 3. Invalid input, corrupt data and other errors also fail with nonzero status and diagnostics on stderr. Never substitute a newer snapshot.
 
-```sh
-set -eu
-id=$(cat slop.snapshot)
-./yard-recover verify "$STORE" "$id"
-./yard-recover restore "$STORE" "$id" "$DEST"
-```
+**Trust boundary.** A receipt is unsigned. Verifying the bytes authenticates neither the sender nor their choice of ID. Use a trusted handoff channel. A successful capture also says nothing about tests, approval or adoption.
 
-Verification checks stored bytes and structure. It says nothing about whether the software passes its tests or whether a consumer adopted it.
+## Delivery and retry
 
-## Work to ship
-
-### 1. Isolate the storage operations
-
-Keep one production backend, the existing local directory. Exercise the same contract with a small in-memory test double that can inject failures. Keep traversal, policy, path ordering and manifest construction in Slop. Keep the independent C reader able to recover v1 stores directly.
-
-| Operation | Required behavior |
+| What happens | What the runner can conclude |
 | --- | --- |
-| Store blob | Hash the exact bytes. A repeated write of matching bytes succeeds. Refuse a corrupt existing object. |
-| Install manifest | Make the complete manifest visible only after its referenced objects are present. Never overwrite an existing object. |
-| Read by kind and ID | Distinguish missing data from invalid data. Verify the bytes used for the result. |
-| List snapshot IDs | Return byte-sorted IDs. Listing establishes neither integrity nor chronology. |
+| Capture stops before manifest installation | No new snapshot is visible. Some blobs may remain. Earlier snapshots are unaffected. |
+| The manifest becomes visible, then verification or delivery fails | The snapshot may exist. Its presence alone cannot identify which job finished. |
+| The same receipt arrives twice | Compare the operation, expected store and ID with the first result. `resolve` with that prior ID rechecks the bytes and accepts a match. |
+| A different ID arrives for the same operation | `resolve` with the prior ID rejects the conflict. Without a supplied ID it cannot know about the earlier receipt. |
+| Two operations report the same ID | The runner can retain both outcomes. The store holds one copy of the tree. |
 
-The abstraction covers the object store. Reading input files and materializing a restored directory are separate filesystem operations. Do not design a network API around local paths or file descriptors.
+Retry only from the same frozen input. If it changed or disappeared and no durable mapping survived, the original outcome is unknown. Repeated saves of unchanged bytes are idempotent. Exactly-once job completion would require coordination outside the store. A runner accepting simultaneous deliveries must record its first result atomically.
 
-### 2. Return one capture receipt
+The store contains only blobs and manifests. It has no mutable head, journal or removal operation. Revisit a durable journal when a scheduler needs to answer whether an attempt finished after a restart.
 
-A successful capture returns the versioned record to its caller after the manifest is readable. Keep the existing CLI's one-line ID output. The receipt belongs at the runner boundary, where the operation key is known. The worker need not name an event, create a branch or describe a commit.
+## Policy at capture
 
-| What happens | What the next worker may conclude |
+`capture` accepts zero or more `KEY=VALUE` arguments after the operation. Each row below is the default and the sole supported value. Unsupported values, unknown keys and repeated keys fail before storage initialization. The original `save` command uses the same defaults and still prints only the ID.
+
+| Requirement | Effect |
 | --- | --- |
-| Save stops before manifest installation | No new snapshot is visible. Some blobs may remain. Earlier snapshots are unaffected. |
-| Manifest becomes visible, then the reply is lost | The snapshot may exist. Its presence alone cannot identify which job finished. |
-| The same receipt arrives twice | The runner can deduplicate by operation key and result. A different ID for the same key is a conflict. |
-| Two independent operations report the same ID | Keep both outcomes if needed. Store one copy of the tree. |
+| `tracking=explicit` | Capture a quiet directory on request. No automatic monitoring. |
+| `storage=local` | Use one selected local store. |
+| `encryption=none` | Store plaintext. Requests requiring encryption fail. |
+| `sync=none` | Never initiate synchronization or make remote copies. |
+| `publication=none` | Keep the manifest in the local store. No external release. |
+| `access=os` | Use filesystem permissions. No managed identities or grants. |
+| `retention=keep` | No automatic expiration or pruning. Loss of the store is still possible. |
 
-Retry capture only from the same frozen input. If the input changed or disappeared and no durable mapping survived, the original outcome is unknown. A repeated save of unchanged bytes is idempotent at the storage layer. It cannot provide exactly-once job completion.
+The input scan refuses `.git`, `.yard`, `.env` and `.env.*`, including `.env.example`, before copying payloads. The rule checks names. It cannot find credentials pasted into ordinary source. Encrypted private history still needs key management, recovery and expiry.
 
-**Scope decision.** Defer a durable journal until a runner needs to remember outcomes across restarts. Restore and verify stay read-only on the store. There is no removal operation in this milestone. No snapshot should require an event database to recover it.
+## Storage and recovery
 
-Revisit the journal before a scheduler must answer “did attempt 17 finish?” after the process that issued it has crashed. The two cases to distinguish are a retry of one operation and a second independent operation that happened to produce identical bytes. A store listing cannot answer that question.
+The [Slop store](../src/store.slop) isolates four object operations. The [file bridge](../src/files.slop) handles input and restore separately. It can stream a file directly into the native blob installer. [Workspace traversal](../src/workspace.slop), policy, path order and [manifest construction](../src/history.slop) stay in Slop.
 
-### 3. Make unsupported policy requests explicit
-
-Keep these decisions separate at the call boundary. Implement one supported combination, with no policy language. Reject an unsupported requirement before storing payloads. Never silently substitute a weaker choice.
-
-| Decision | Milestone 1.5 behavior |
+| Operation | Behavior |
 | --- | --- |
-| Tracking | Explicit capture of a quiet tree. Keep the existing reserved-name refusals. |
-| Storage | One selected local store. |
-| Encryption | Plaintext only. A request requiring encryption fails. |
-| Synchronization | No automatic copies or remote recipients. |
-| Publication | No external publication. A locally visible manifest is not a release. |
-| Access | Existing OS permissions. No managed identities, tenant isolation or grants. |
-| Retention | No automatic expiry, pruning or deletion. No guarantee against loss of the store. |
+| Store blob | Hash the exact bytes. Accept an identical existing object. Refuse a corrupt one. |
+| Install manifest | Validate the still-private manifest and its dependencies, then link the complete object into place without overwriting. |
+| Read by kind and ID | Distinguish absent and invalid data. Check the digest of the bytes returned to the caller. |
+| List snapshots | Return IDs in byte order. Listing establishes neither integrity nor chronology. |
 
-The existing refusal of `.env` and `.env.*` includes `.env.example`. It is a temporary capture rule. It does not find credentials copied into ordinary source. Private versioning needs a later design for keys, recovery and expiry.
+Normal use assumes immutable stored objects and a quiet source. A local save cannot freeze another process editing a directory. A restore builds a private staging tree beside the destination. A killed restore may leave a private `.yard-recover-*` directory. It never replaces an occupied destination. Retrying into a still-absent destination is safe.
 
-### 4. Preserve the recovery contract
-
-Keep the v1 header, canonical path order, byte encoding and ID algorithm unchanged. Version receipts independently. An unknown receipt type stops handoff processing. An unknown manifest version stops decoding before a destination appears. Neither failure changes stored data. A future conversion must preserve the original objects and identify its new output separately.
-
-### 5. Describe Git compatibility at the edge
-
-Keep [Git migration fixtures and expected outcomes](git-endpoints.md#compatibility-fixtures) with the adapter design. The two-commit example there runs now. No Git parser, original commit IDs, author records or parent graph enter the native format. Implementing the adapter is separate work.
+Receipts and manifests have independent versions. The original [reader](../native/recover.c) needs only the store and a trusted v1 ID. Verify and restore leave stored bytes untouched. An unsupported manifest version fails before a destination appears. Future conversions must retain the original objects and name new output separately.
 
 ## Completion checks
 
-- [ ] Save the same mixed tree through the local backend and test double. Compare exact manifest bytes, IDs, executable bits, symlink targets and empty directories. Copy the local store to another path and recover by the same ID.
-- [ ] Inject interruption before and after manifest installation. Check visibility, missing acknowledgments, duplicate results and conflicting operation keys against the table above. Exercise concurrent identical saves.
-- [ ] Verify policy rejection leaves no new payloads. Confirm that a local save alone cannot initiate synchronization or publication.
-- [ ] Restore with the original v1 reader without a journal, Git or Slop. Test missing objects, malformed manifests, an unknown version and an occupied destination. A killed restore may leave private staging data. Never replace an existing destination.
-- [ ] Keep all six CLI output contracts intact. Run `make check` and `make bootstrap` and reproduce the pinned Slop ID. These establish the existing round trip. They do not simulate power loss.
-- [ ] Reproduce the [Git boundary example](git-endpoints.md#two-commits-with-one-snapshot) using disposable inputs. Keep this separate from the Git-free restore and rebuild checks.
+| Command | Coverage |
+| --- | --- |
+| `make check` | Exercise the same Slop capture code with the local store and a test-only [memory store](../tests/memory.slop). Compare mixed-tree manifests, IDs and bytes. Test interruption on both sides of visibility, concurrent retries, invalid receipts, policies, relocation, corruption and all six original commands. |
+| `make check-v1` | Compile the original reader from commit `961e0f1` in a checkout containing that history. Take tools off PATH, then test it against new saves, malformed inputs, missing data and occupied destinations. |
+| `make bootstrap` | Restore and rebuild both projects without Git or Python on the build path. Reproduce both IDs. CI compares the compiler snapshot with the pin. |
+| `make check-git` | Reproduce the [two-commit example](git-endpoints.md#two-commits-with-one-snapshot) with disposable inputs and a changed-content control. |
 
-Milestone 2 can then give each attempt its own restored workspace and a precise way to return its result. Scheduling, candidate acceptance, remote hosting, authentication, encrypted history and Git transport remain outside 1.5.
+The memory store tests visibility and byte identity with small fixtures. The native reader checks the full v1 path rules. The failure tests interrupt processes. They do not simulate power loss. The [Git endpoint design](git-endpoints.md) remains a proposal. Git transport, hosting, encrypted history, automatic workspaces and acceptance decisions stay outside this milestone.

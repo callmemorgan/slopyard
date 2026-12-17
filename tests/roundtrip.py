@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-READERS = ("./yard", "./yard-recover")
+READERS = (os.environ["YARD_V1_READER"],) if "YARD_V1_READER" in os.environ else ("./yard", "./yard-recover")
 HEADER = b"yard-snapshot-v1\n"
 BINARY = b"\x00\xff\x80\r\n\x00"
 TREE = {

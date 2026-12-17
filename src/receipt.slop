@@ -1,0 +1,183 @@
+use history.{valid_id}
+
+// A capture receipt reports one finished operation at the runner boundary.
+// The alias and operation key are opaque protocol tokens. Nothing here
+// resolves them to a path or reads a store.
+pub type Receipt = {alias:Bytes,operation:Bytes,id:Bytes}
+
+// Receipts are versioned independently of the manifest they point to.
+fn receipt_type()->Bytes = "capture.completed.v1"
+fn snapshot_format()->Bytes = "yard-snapshot-v1"
+
+// One to 128 ASCII letters and digits, plus the extra bytes after the first.
+fn token(value extra:Bytes)->Bool = {
+  if value.len==0 || value.len>128 { return false }
+  for i in 0..value.len {
+    let c=value[i]
+    let alnum=(c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122)
+    if !alnum && (i==0 || !contains(extra,c)) { return false }
+  }
+  true
+}
+
+pub fn valid_alias(value:Bytes)->Bool = token(value,"._-")
+
+pub fn valid_operation(value:Bytes)->Bool = token(value,"._-/")
+
+// Valid fields contain no byte which JSON must escape.
+pub fn encode(alias operation id:Bytes)->Result[Bytes,Bytes] = {
+  if !valid_alias(alias) || !valid_operation(operation) || !valid_id(id) {
+    return Err("invalid capture receipt")
+  }
+  let mut dst=byte_vec()
+  vec_extend(mut dst,"{\"type\":\"")
+  vec_extend(mut dst,receipt_type())
+  vec_extend(mut dst,"\",\"operation\":\"")
+  vec_extend(mut dst,operation)
+  vec_extend(mut dst,"\",\"snapshot\":{\"store\":\"")
+  vec_extend(mut dst,alias)
+  vec_extend(mut dst,"\",\"format\":\"")
+  vec_extend(mut dst,snapshot_format())
+  vec_extend(mut dst,"\",\"id\":\"")
+  vec_extend(mut dst,id)
+  vec_extend(mut dst,"\"}}\n")
+  Ok(vec_bytes(dst))
+}
+
+// The decoder accepts one fixed shape, so it reads JSON directly. Each
+// parser returns the offset after what it consumed.
+type Text = {value:Bytes,next:usize}
+type Step = {more:Bool,next:usize}
+type Snapshot = {store:Bytes,format:Bytes,id:Bytes,next:usize}
+
+fn at(data:Bytes,i:usize,c:u8)->Bool = i<data.len && data[i]==c
+
+fn skip_space(data:Bytes,start:usize)->usize = {
+  let mut i=start
+  while i<data.len && contains(" \t\r\n",data[i]) decreases data.len-i { i=i+1 }
+  i
+}
+
+fn hex4(data:Bytes,start:usize)->Result[usize,Bytes] = {
+  let digits="0123456789abcdefABCDEF"
+  if start+4>data.len { return Err("invalid escape in receipt string") }
+  let mut code=0
+  for i in start..start+4 {
+    let digit=find_byte(digits,0,data[i])
+    if digit==digits.len { return Err("invalid escape in receipt string") }
+    code=code*16+(if digit<16 then digit else digit-6)
+  }
+  Ok(code)
+}
+
+// Every field is ASCII, so a string may hold only ASCII after unescaping.
+// Escaped control bytes decode here and fail the field checks later.
+fn string(data:Bytes,start:usize)->Result[Text,Bytes] = {
+  if !at(data,start,34) { return Err("expected a string in receipt") }
+  // Backspace and form feed have no escape in a Slop literal.
+  let names="\"\\/nrtbf"
+  let mut dst=byte_vec()
+  let mut i=start+1
+  while i<data.len decreases data.len-i {
+    let c=data[i]
+    if c==34 { return Ok(Text(vec_bytes(dst),i+1)) }
+    if c<32 { return Err("control byte in receipt string") }
+    if c>=128 { return Err("receipt strings must be ASCII") }
+    if c!=92 {
+      vec_push(mut dst,c)
+      i=i+1
+    } else if at(data,i+1,117) {
+      let code=hex4(data,i+2)?
+      if code>=128 { return Err("receipt strings must be ASCII") }
+      vec_push(mut dst,narrow(code))
+      i=i+6
+    } else {
+      let name=if i+1<data.len then find_byte(names,0,data[i+1]) else names.len
+      if name==names.len { return Err("invalid escape in receipt string") }
+      let plain="\"\\/\n\r\t"
+      vec_push(mut dst,if name<plain.len then plain[name] else if name==6 then 8 else 12)
+      i=i+2
+    }
+  }
+  Err("unterminated receipt string")
+}
+
+fn open(data:Bytes,start:usize)->Result[Step,Bytes] = {
+  if !at(data,start,123) { return Err("expected an object in receipt") }
+  let i=skip_space(data,start+1)
+  if at(data,i,125) then Ok(Step(false,i+1)) else Ok(Step(true,i))
+}
+
+// The returned offset is where the member's value starts.
+fn key(data:Bytes,start:usize)->Result[Text,Bytes] = {
+  let name=string(data,start)?
+  let colon=skip_space(data,name.next)
+  if !at(data,colon,58) { return Err("expected : after receipt field name") }
+  Ok(Text(name.value,skip_space(data,colon+1)))
+}
+
+fn proceed(data:Bytes,start:usize)->Result[Step,Bytes] = {
+  let i=skip_space(data,start)
+  if at(data,i,125) { return Ok(Step(false,i+1)) }
+  if !at(data,i,44) { return Err("expected , or } in receipt") }
+  Ok(Step(true,skip_space(data,i+1)))
+}
+
+// Each object has three known fields. They take bits 1, 2 and 4, so a
+// complete object has seen 7.
+fn slot(name first second third:Bytes)->usize =
+  if name==first then 1 else if name==second then 2 else if name==third then 4 else 0
+
+fn claim(seen bit:usize)->Result[usize,Bytes] = {
+  if bit==0 { return Err("unknown receipt field") }
+  if seen/bit%2==1 { return Err("duplicate receipt field") }
+  Ok(seen+bit)
+}
+
+fn snapshot(data:Bytes,start:usize)->Result[Snapshot,Bytes] = {
+  let mut store=""
+  let mut format=""
+  let mut id=""
+  let mut seen=0
+  let mut step=open(data,start)?
+  while step.more decreases data.len-step.next {
+    let name=key(data,step.next)?
+    let bit=slot(name.value,"store","format","id")
+    seen=claim(seen,bit)?
+    let item=string(data,name.next)?
+    if bit==1 { store=item.value } else if bit==2 { format=item.value } else { id=item.value }
+    step=proceed(data,item.next)?
+  }
+  if seen!=7 { return Err("missing receipt field") }
+  Ok(Snapshot(store,format,id,step.next))
+}
+
+// Decode exactly one receipt object. Errors never repeat input bytes.
+pub fn decode(data:Bytes)->Result[Receipt,Bytes] = {
+  let mut kind=""
+  let mut operation=""
+  let mut target=Snapshot("","","",0)
+  let mut seen=0
+  let mut step=open(data,skip_space(data,0))?
+  while step.more decreases data.len-step.next {
+    let name=key(data,step.next)?
+    let bit=slot(name.value,"type","operation","snapshot")
+    seen=claim(seen,bit)?
+    if bit==4 {
+      target=snapshot(data,name.next)?
+      step=proceed(data,target.next)?
+    } else {
+      let item=string(data,name.next)?
+      if bit==1 { kind=item.value } else { operation=item.value }
+      step=proceed(data,item.next)?
+    }
+  }
+  if seen!=7 { return Err("missing receipt field") }
+  if skip_space(data,step.next)!=data.len { return Err("unexpected data after receipt") }
+  if kind!=receipt_type() { return Err("unsupported receipt type") }
+  if target.format!=snapshot_format() { return Err("unsupported snapshot format") }
+  if !valid_alias(target.store) { return Err("invalid store alias in receipt") }
+  if !valid_operation(operation) { return Err("invalid operation key in receipt") }
+  if !valid_id(target.id) { return Err("invalid snapshot ID in receipt") }
+  Ok(Receipt(target.store,operation,target.id))
+}

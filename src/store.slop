@@ -1,0 +1,67 @@
+use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot}
+use host.{invoke}
+use std.io.{read}
+use history.{valid_id}
+
+// Local object store. The capture code binds to this module at build time.
+// Tests can substitute an in-memory module without a runtime backend switch.
+pub type Store = {path:Bytes}
+pub fn local(path:Bytes)->Store = Store(path)
+
+fn write_object(store:Store,op data:Bytes)->Result[Bytes,Bytes] = {
+  let result=invoke("yard-io",op,store.path,"","",data)?
+  if result.len!=65 || result[64]!=10 || !valid_id(result[0..64]) { return Err("invalid object response") }
+  Ok(result[0..64])
+}
+
+pub fn put_blob(store:Store,data:Bytes)->Result[Bytes,Bytes] = write_object(store,"blob",data)
+
+pub fn install(store:Store,manifest:Bytes)->Result[Bytes,Bytes] = write_object(store,"seal",manifest)
+
+pub fn snapshots(store:Store)->Result[Bytes,Bytes] = {
+  let opened=invoke("yard-io","open",store.path,"","","")?
+  if opened!="" { return Err("unexpected store response") }
+  let mut opts=tree_options()
+  enable(mut opts,SortPaths)
+  enable(mut opts,MaxDepth(1))
+  let tree=snapshot(join_bytes(store.path,"/snapshots"),opts,1)
+  if tree_len(tree)==0 || tree_error(tree,0)!=0 || !tree_is(tree,0,Directory) {
+    return Err("cannot list snapshots")
+  }
+  let output=buffer()
+  for i in 1..tree_len(tree) {
+    if tree_error(tree,i)!=0 { return Err("cannot read snapshot entry") }
+    let name=tree_name(tree,i)
+    if tree_is(tree,i,File) && valid_id(name) {
+      buf_append(output,name)
+      buf_push(output,10)
+    }
+  }
+  Ok(buf_take_bytes(output))
+}
+
+pub fn verify(store:Store,id:Bytes)->Result[Unit,Bytes] = {
+  let verified=invoke("yard-recover","verify",store.path,id,"","")?
+  if verified!=join_bytes(id,"\n") { return Err("unexpected verification response") }
+  Ok()
+}
+
+pub fn get(store:Store,kind id:Bytes)->Result[Bytes,Bytes] = {
+  if kind=="manifest" then verify(store,id)?
+  else if kind=="blob" then {
+    let checked=invoke("yard-recover","verify-blob",store.path,id,"","")?
+    if checked!=join_bytes(id,"\n") { return Err("unexpected blob response") }
+  } else { return Err("invalid object kind") }
+  let directory=if kind=="manifest" then "/snapshots/" else "/blobs/"
+  let path=join_bytes(join_bytes(store.path,directory),id)
+  // The reader validated the structure and dependencies. Bind the bytes
+  // actually returned to the ID as well, without a 1 MiB reply limit.
+  match read(path) {
+    Ok(data) => {
+      let digest=invoke("yard-io","hash","","","",data)?
+      if digest!=join_bytes(id,"\n") { return Err("invalid object digest") }
+      Ok(data)
+    },
+    Err(error) => Err("cannot read verified object")
+  }
+}

@@ -1,0 +1,79 @@
+// Small fixture reader used only with the in-memory implementation.
+use std.tree.{TreeOption,EntryKind,inspect_root,tree_is}
+use std.io.{read}
+use store.{Store,tool,put_blob}
+
+fn link_target(path:Bytes)->Result[Bytes,Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push("/usr/bin/readlink")
+  args.push("-n")
+  args.push("--")
+  args.push(path)
+  tool(args,"")
+}
+
+// Every component must be a plain name: no empty, "." or ".." parts.
+fn plain(path:Bytes)->Bool = {
+  let mut start=0
+  while start<=path.len decreases path.len+1-start {
+    let end=find_byte(path,start,47)
+    let part=path[start..end]
+    if part=="" || part=="." || part==".." || contains(part,0) { return false }
+    start=end+1
+  }
+  true
+}
+
+// Same target rules as the local writer.
+fn safe_target(target:Bytes)->Bool = {
+  if target=="" || target[0]==47 || contains(target,0) { return false }
+  let mut start=0
+  while start<=target.len decreases target.len+1-start {
+    let end=find_byte(target,start,47)
+    if target[start..end]==".." { return false }
+    start=end+1
+  }
+  true
+}
+
+pub fn prepare(store:Store,root:Bytes)->Result[Unit,Bytes] = {
+  let probe=inspect_root(root,Metadata)
+  if tree_len(probe)==0 || tree_error(probe,0)!=0 || !tree_is(probe,0,Directory) {
+    return Err("cannot open source directory")
+  }
+  Ok()
+}
+
+fn contents(full path:Bytes)->Result[Bytes,Bytes] = match read(full) {
+  Ok(bytes) => Ok(bytes),
+  Err(error) => Err(join_bytes("cannot read ",path))
+}
+
+fn put_one(store:Store,root path:Bytes)->Result[Bytes,Bytes] = {
+  if !plain(path) { return Err("invalid relative path") }
+  let full=join_bytes(join_bytes(root,"/"),path)
+  let probe=inspect_root(full,Metadata)
+  if tree_len(probe)==0 || tree_error(probe,0)!=0 { return Err(join_bytes("cannot inspect ",path)) }
+  if tree_is(probe,0,Directory) { return Ok("d -\n") }
+  let mut kind="l "
+  let mut data=""
+  if tree_is(probe,0,File) then {
+    let mode=tree_mode(probe,0)
+    kind=if mode/64%2==1 || mode/8%2==1 || mode%2==1 then "x " else "f "
+    data=contents(full,path)?
+  } else if tree_is(probe,0,Symlink) then {
+    data=link_target(full)?
+    if !safe_target(data) { return Err(join_bytes("unsafe link target: ",path)) }
+  } else { return Err(join_bytes("unsupported file type: ",path)) }
+  let id=put_blob(store,data)?
+  Ok(join_bytes(join_bytes(kind,id),"\n"))
+}
+
+pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes])->Result[Vec[Bytes],Bytes] = {
+  let mut replies=Vec[Bytes]()
+  for i in 0..paths.len {
+    let reply=put_one(store,root,paths[i])?
+    replies.push(reply)
+  }
+  Ok(move(replies))
+}

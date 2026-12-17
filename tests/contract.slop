@@ -1,0 +1,40 @@
+// This exercise is compiled twice, once with each store implementation.
+// Arguments are an empty directory, a populated tree, a known blob ID
+// and (only for the local backend) a store path.
+use store.{Store,get,verify,install,put_blob,snapshots}
+use workspace.{save}
+use history.{header}
+
+pub fn exercise(store:Store)->Result[Unit,Bytes] = {
+  let first=save(store,arg(0))?
+  let initial=snapshots(store)?
+  let dangling=join_bytes(join_bytes(header(),"f "),join_bytes(arg(2)," 61\n"))
+  match install(store,dangling) {
+    Ok(id) => { return Err("installed dangling manifest") },
+    Err(message) => ()
+  }
+  if snapshots(store)?!=initial { return Err("failed install changed visibility") }
+  match get(store,"blob",arg(2)) {
+    Ok(bytes) => { return Err("found absent blob") },
+    Err(message) => { if message!="missing object" { return Err(message) } }
+  }
+  let second=save(store,arg(1))?
+  let sample=get(store,"blob",arg(2))?
+  if put_blob(store,sample)?!=arg(2) { return Err("blob rewrite changed ID") }
+  if save(store,arg(1))?!=second { return Err("retry changed ID") }
+  verify(store,first)?
+  verify(store,second)?
+  print_bytes(snapshots(store)?)
+  print_bytes(get(store,"manifest",first)?)
+  print_bytes(get(store,"manifest",second)?)
+  print_bytes(get(store,"blob",arg(2))?)
+  Ok()
+}
+
+pub fn finish(result:Result[Unit,Bytes])->usize = match result {
+  Ok => 0,
+  Err(message) => {
+    err_line(message)
+    1
+  }
+}

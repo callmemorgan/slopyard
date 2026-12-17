@@ -1,0 +1,30 @@
+use store.{memory,interrupt,snapshots,verify}
+use workspace.{save}
+use contract.{exercise,finish}
+
+fn faults()->Result[Unit,Bytes] = {
+  let store=memory()
+  let first=save(store,arg(0))?
+  let initial=snapshots(store)?
+  for i in 0..2 {
+    interrupt(store,if i==0 then "before" else "after")
+    match save(store,arg(1)) {
+      Ok(id) => { return Err("interrupted capture acknowledged") },
+      Err(message) => ()
+    }
+    verify(store,first)?
+    let unchanged=snapshots(store)?==initial
+    if unchanged!=(i==0) { return Err("incorrect interrupted capture visibility") }
+  }
+  let visible=snapshots(store)?
+  interrupt(store,"")
+  let retry=save(store,arg(1))?
+  verify(store,retry)?
+  if snapshots(store)?!=visible { return Err("retry changed stored objects") }
+  Ok()
+}
+
+fn main()->usize = {
+  if finish(faults())!=0 { return 1 }
+  finish(exercise(memory()))
+}

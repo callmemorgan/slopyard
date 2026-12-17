@@ -15,7 +15,15 @@
 #include <unistd.h>
 
 static const char hex[] = "0123456789abcdef";
-static const int dir_flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+/* One operation per process. Preserve a missing-object result across
+ * cleanup so callers do not have to parse an errno string. */
+static int failure = 1;
+
+static void missing_if_absent(void)
+{
+    if (errno == ENOENT)
+        failure = 3;
+}
 
 struct entry {
     char kind;
@@ -36,6 +44,9 @@ static void encode(char *out, const unsigned char *bytes, size_t n)
     }
     *out = 0;
 }
+
+#ifndef YARD_WRITER
+static const int dir_flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 /* If leaf is requested, stop at the parent. Never follow even intermediate links. */
 static int walk(int root, char *path, char **leaf)
@@ -93,13 +104,11 @@ static bool outside_store(int store, int parent)
     return outside;
 }
 
-/* Hash the same bytes we consume. Only manifests and link targets need buffering. */
-static bool object(int dir, const char *id, int output, char **text)
-{
-    int fd = openat(dir, id, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0)
-        return false;
+#endif
 
+/* Hash the same bytes we consume. Only manifests and link targets need buffering. */
+static bool consume(int fd, const char *id, int output, char **text)
+{
     struct stat st;
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     unsigned char buf[65536], digest[EVP_MAX_MD_SIZE];
@@ -155,6 +164,17 @@ static bool object(int dir, const char *id, int output, char **text)
 done:
     free(data);
     EVP_MD_CTX_free(ctx);
+    return ok;
+}
+
+static bool object(int dir, const char *id, int output, char **text)
+{
+    int fd = openat(dir, id, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) {
+        missing_if_absent();
+        return false;
+    }
+    bool ok = consume(fd, id, output, text);
     close(fd);
     return ok;
 }
@@ -274,6 +294,23 @@ static bool apply(int blobs, const struct entry *e, int parent, const char *name
     return ok;
 }
 
+#ifdef YARD_WRITER
+/* The writer checks its still-private inode with the same v1 decoder as
+ * recovery. The standalone reader remains a single C source file. */
+int yard_validate(int blobs, int fd, const char *id)
+{
+    char *data = NULL;
+    struct entry *entries = NULL;
+    size_t count = 0;
+    bool ok = lseek(fd, 0, SEEK_SET) == 0 && consume(fd, id, -1, &data) &&
+              parse(data, &entries, &count);
+    for (size_t i = 0; ok && i < count; i++)
+        ok = apply(blobs, &entries[i], -1, NULL);
+    free(entries);
+    free(data);
+    return ok ? 0 : failure;
+}
+#else
 static bool recover(int store, int blobs, struct entry *entries, size_t count, char *dest)
 {
     int parent = -1, staging = -1, root = -1;
@@ -311,7 +348,7 @@ static bool recover(int store, int blobs, struct entry *entries, size_t count, c
         if (root < 0)
             goto out;
     }
-    error = dest ? "invalid blob or failed to restore entry" : "missing or invalid blob";
+    error = dest ? "invalid blob or failed to restore entry" : "invalid blob";
     for (; done < count; done++) {
         char *leaf = NULL;
         int dir = -1;
@@ -351,15 +388,16 @@ out:
     if (parent >= 0)
         close(parent);
     if (!ok)
-        fprintf(stderr, "yard-recover: %s\n", error);
+        fprintf(stderr, "yard-recover: %s\n", failure == 3 ? "missing blob" : error);
     return ok;
 }
 
 int main(int argc, char **argv)
 {
     bool restore = argc == 5 && !strcmp(argv[1], "restore");
-    if (!restore && !(argc == 4 && !strcmp(argv[1], "verify"))) {
-        fputs("usage: yard-recover verify STORE ID | yard-recover restore STORE ID DEST\n", stderr);
+    bool blob = argc == 4 && !strcmp(argv[1], "verify-blob");
+    if (!restore && !blob && !(argc == 4 && !strcmp(argv[1], "verify"))) {
+        fputs("usage: yard-recover verify STORE ID | verify-blob STORE ID | restore STORE ID DEST\n", stderr);
         return 2;
     }
     const char *id = argv[3];
@@ -369,21 +407,27 @@ int main(int argc, char **argv)
     }
     int store = walk(AT_FDCWD, argv[2], NULL);
     if (store < 0) {
+        missing_if_absent();
         perror("yard-recover: opening store");
-        return 1;
+        return failure;
     }
-    int snapshots = openat(store, "snapshots", O_PATH | dir_flags);
     int blobs = openat(store, "blobs", O_PATH | dir_flags);
+    if (blobs < 0)
+        missing_if_absent();
+    int snapshots = blob ? -1 : openat(store, "snapshots", O_PATH | dir_flags);
+    if (!blob && snapshots < 0)
+        missing_if_absent();
     char *data = NULL;
     struct entry *entries = NULL;
     size_t count = 0;
-    bool ok = snapshots >= 0 && blobs >= 0 && object(snapshots, id, -1, &data) &&
-              parse(data, &entries, &count);
+    bool ok = blobs >= 0 && (blob ? object(blobs, id, -1, NULL) :
+              snapshots >= 0 && object(snapshots, id, -1, &data) && parse(data, &entries, &count));
     if (snapshots >= 0)
         close(snapshots);
     if (!ok) {
-        fputs("yard-recover: missing or invalid store or manifest\n", stderr);
-    } else {
+        fprintf(stderr, "yard-recover: %s %s\n", failure == 3 ? "missing" : "invalid",
+                blob ? "store or blob" : "store or manifest");
+    } else if (!blob) {
         ok = recover(store, blobs, entries, count, restore ? argv[4] : NULL);
     }
     if (blobs >= 0)
@@ -395,5 +439,6 @@ int main(int argc, char **argv)
         perror("yard-recover: writing snapshot ID");
         return 1;
     }
-    return ok ? 0 : 1;
+    return ok ? 0 : failure;
 }
+#endif

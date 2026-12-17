@@ -1,0 +1,66 @@
+use std.tree.{tree_options,enable,TreeOption,snapshot,trim_slashes}
+use history.{header,record}
+use store.{Store,install}
+use files.{prepare,put_files}
+
+// Keep the input paths in traversal order even if writes finish out of order.
+fn save_batch(store:Store,root:Bytes,tree:PathTree,prefix first count:usize,dst:Buffer)->Result[Unit,Bytes] = {
+  let mut paths=Vec[Bytes]()
+  for i in first..first+count {
+    let full=tree_path(tree,i)
+    paths.push(full[prefix..full.len])
+  }
+  let replies=put_files(store,root,paths)?
+  if replies.len!=count { return Err("incomplete writer response") }
+  for j in 0..count { record(dst,paths[j],replies[j])? }
+  Ok()
+}
+
+// Refuse the whole input rather than silently omitting files. The local
+// bootstrap format has no private or encrypted layer.
+fn reserved(name:Bytes)->Bool =
+  name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.")
+
+pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] = {
+  let root=trim_slashes(raw)
+  let canonical=real_path(root)
+  if canonical=="" || canonical=="/" { return Err("expected a source directory other than /") }
+  let slash=rfind_byte(canonical,canonical.len,47)
+  if reserved(canonical[slash+1..canonical.len]) { return Err("reserved input directory") }
+  prepare(store,root)?
+  let mut opts=tree_options()
+  enable(mut opts,Metadata)
+  enable(mut opts,SortPaths)
+  let tree=snapshot(root,opts,1)
+  if tree_len(tree)==0 || tree_error(tree,0)!=0 { return Err("cannot scan source directory") }
+  let prefix=tree_path(tree,0).len+1
+  // Complete the policy check before sending any file bytes to storage.
+  for i in 1..tree_len(tree) {
+    let full=tree_path(tree,i)
+    if tree_error(tree,i)!=0 { return Err(join_bytes("cannot scan ",full)) }
+    let path=full[prefix..full.len]
+    if reserved(tree_name(tree,i)) {
+      return Err(join_bytes("reserved input, use a clean export: ",path))
+    }
+  }
+  let manifest=buffer()
+  buf_append(manifest,header())
+  let mut first=1
+  while first<tree_len(tree) decreases tree_len(tree)-first {
+    let left=tree_len(tree)-first
+    let count=if left<8 then left else 8
+    let mut failed=false
+    scratch {
+      match save_batch(store,root,tree,prefix,first,count,manifest) {
+        Ok => (),
+        Err(message) => {
+          err_line(message)
+          failed=true
+        }
+      }
+    }
+    if failed { return Err("snapshot was not saved") }
+    first=first+count
+  }
+  install(store,buf_bytes(manifest))
+}
