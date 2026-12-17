@@ -6,6 +6,11 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 **Early development.** Work with disposable, quiet source trees and keep independent backups. The store is local and unencrypted. Yard refuses inputs named `.git`, `.yard`, `.env` or `.env.*`. It does not detect sensitive data elsewhere or apply ignore files. Private history and remote publication are future work.
 
+## Design proposals
+
+- [Milestone 1.5](docs/milestone-1.5.md) defines how one agent could hand a verified snapshot to another while keeping recovery independent.
+- [Git endpoints and migration](docs/git-endpoints.md) explains what a Git client could see, what migration could preserve and how overlapping projects could accept changes.
+
 ## Build
 
 Use Linux with GNU Make, a C11 compiler, pkg-config, OpenSSL development files (libcrypto), standard command-line tools and Git for the initial download. The writer needs `openat2`, procfs and a filesystem supporting `O_TMPFILE` and hard links. Tests use Python 3.10 or later.
