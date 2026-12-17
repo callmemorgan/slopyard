@@ -25,7 +25,9 @@ make
 make check
 ```
 
-`make toolchain` fetches the [pinned Slop revision](slop.version), builds it in `.toolchain/sloplang` and runs its native checks. For an existing built checkout, skip the download and pass `SLOP_DIR=/path/to/sloplang` to Make. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter. The compiled commands run without a Slop installation. Keep `yard`, `yard-io`, `yard-recover` and `yard-run` together. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
+`make toolchain` fetches the [pinned Slop revision](slop.version), builds it in `.toolchain/sloplang` and runs its native checks. For an existing built checkout, skip the download and pass `SLOP_DIR=/path/to/sloplang` to Make. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
+
+The compiled commands run without a Slop installation. Each build keeps `yard`, `yard-io`, `yard-recover` and `yard-run` together in `build/runners/` and switches the `./yard` link after verifying the set. To install elsewhere, copy all four executables from the directory containing the resolved `yard` executable. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
 
 ## Try an agent workspace
 

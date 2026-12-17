@@ -95,12 +95,15 @@ set -eu
 test -f src/runner.slop
 test ! -e scratch.txt
 test "$(cat answer.txt)" = "checkpoint resumed"
+# Simulate a new installation while the old runner is waiting here.
+# The old process must still be able to resolve and invoke its helpers.
+mv -Tf "$YARD_BOOTSTRAP_INSTALL/next" "$YARD_BOOTSTRAP_INSTALL/yard"
 CHECK
 chmod 700 "$tmp/check-result"
 
 isolated_path=$tmp/isolated-path
 mkdir "$isolated_path"
-tools=(as cat cc cmp cp diff echo find ld make mkdir mktemp mv pkg-config printf rm sha256sum sh sort tar)
+tools=(as cat cc cmp cp diff echo find ld ln make mkdir mktemp mv pkg-config printf rm sha256sum sh sort tar)
 for tool in "${tools[@]}"; do
     if ! location=$(type -P "$tool"); then
         fail "required tool is unavailable: $tool"
@@ -151,7 +154,10 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 "$rebuilt_yard" resume "$store" "$runs" replacement original > /dev/null
 test -f "$runs/replacement/work/scratch.txt"
 printf ' resumed\n' >> "$runs/replacement/work/answer.txt"
+export YARD_BOOTSTRAP_INSTALL=$restored_yard
+cp -L "$rebuilt_yard" "$restored_yard/next"
 result=$("$rebuilt_yard" finish "$store" "$runs" replacement ready)
+test ! -e "$restored_yard/next"
 "$rebuilt_yard" clean "$store" "$runs" replacement > /dev/null
 [[ $("$project/yard" status "$store" "$runs" replacement) == "$result" ]] ||
     fail "original runner could not read the replacement's result"
@@ -163,5 +169,6 @@ candidate=$(save_snapshot "$project/yard" "$tmp/expected")
 "$project/yard-recover" restore "$store" "$candidate" "$tmp/completed"
 compare_trees completed "$tmp/expected" "$tmp/completed"
 printf 'Cross-build attempt recovery passed.\n'
+printf 'Live runner replacement passed.\n'
 
 printf 'Bootstrap round trip passed.\nSlop: %s\nYard: %s\n' "$slop_id" "$yard_id"

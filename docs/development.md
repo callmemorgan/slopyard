@@ -110,6 +110,11 @@ The helper never commits or pushes. Review the actual content for private
 data. Scoped outputs cannot catch a credential copied into a selected file.
 
 Run `make check-dev` for the disposable mirror tests. Rebuild the runner
-after updating the checkout. Keep the local store and runner directory
+with `make` after updating the checkout. A running Yard process keeps its
+original executable and helpers across a rebuild. Identical builds reuse
+one directory. Old builds stay in `build/runners/` until `make clean`.
+Run clean only after stopping commands using that checkout.
+
+Keep the local store and runner directory
 backed up together. GitHub gets the published source only. It cannot restore
 local checkpoints, decisions or verifier evidence.

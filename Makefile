@@ -27,24 +27,40 @@ toolchain:
 	test "$$(git -C "$$dest" rev-parse HEAD)" = "$(SLOP_PIN)" || { echo 'unexpected Slop version' >&2; exit 1; }; \
 	$(MAKE) -C "$$dest" check
 
-# Slop resolves imports inside a single root. Stage just the source modules.
-# Always rebuild when a different compiler is selected, even an older one.
-yard: FORCE
+# Slop resolves imports inside a single root. Publish one complete set of
+# executables. Active processes still resolve /proc/self/exe and their
+# matching helpers after a later build atomically replaces the entry link.
+yard: FORCE yard-io yard-recover yard-run
 	@set -eu; \
 	test -x "$(SLOP_DIR)/build/slopc" || { echo 'Run make toolchain or set SLOP_DIR to a built Slop checkout.' >&2; exit 1; }; \
-	mkdir -p build; stage=$$(mktemp -d build/modules.XXXXXX); \
+	mkdir -p build/runners; stage=$$(mktemp -d build/modules.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
 	cp -R "$(SLOP_DIR)/std" "$$stage/"; cp src/*.slop "$$stage/"; \
-	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/yard.slop" -o "$@"
+	mkdir "$$stage/bin"; cp yard-io yard-recover yard-run "$$stage/bin/"; \
+	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/yard.slop" -o "$$stage/bin/yard"; \
+	(cd "$$stage/bin" && sha256sum yard yard-io yard-recover yard-run) > "$$stage/sums"; \
+	sum=$$(sha256sum "$$stage/sums"); dest=build/runners/$${sum%% *}; \
+	if [ ! -d "$$dest" ]; then mv -Tn "$$stage/bin" "$$dest" || test -d "$$dest"; fi; \
+	(cd "$$dest" && sha256sum -c - >/dev/null) < "$$stage/sums"; \
+	ln -s "$$dest/yard" "$$stage/entry"; mv -Tf "$$stage/entry" "$@"
+
+# A concurrent bundler must never copy a half-linked native executable.
+define link_native
+	@set -eu; mkdir -p build; stage=$$(mktemp -d build/native.XXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $(1) \
+	  $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o "$$stage/$@"; \
+	mv -Tf "$$stage/$@" "$@"
+endef
 
 yard-io: native/io.c native/recover.c native/dirs.h
-	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) -DYARD_WRITER $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+	$(call link_native,-DYARD_WRITER)
 
 yard-recover: native/recover.c
-	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $< $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+	$(call link_native)
 
 yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.h
-	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
+	$(call link_native)
 
 check: check-snapshots check-agents
 
@@ -97,3 +113,4 @@ bootstrap: all
 
 clean:
 	rm -f yard yard-io yard-recover yard-run
+	rm -rf build/runners
