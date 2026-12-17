@@ -1,0 +1,9 @@
+/build/
+/.yard/
+/yard
+/yard-io
+/yard-recover
+/.toolchain/
+.env
+.env.*
+__pycache__/
