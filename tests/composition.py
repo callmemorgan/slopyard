@@ -109,6 +109,49 @@ class Composition(unittest.TestCase):
         self.assertEqual(result["checks"][0]["result"], "unavailable")
         self.call("adopt", "new", self.seed["id"], fail=True)
 
+    def test_proposal_is_data_until_a_separate_recheck(self):
+        edits = self.submit("upstream", {"attempts": "3", "metrics": "remote"})
+        local = self.submit("local", {"metrics": "local"})
+        active = self.call("adopt", "local", self.seed["id"])
+        args = ("propose", "review", "incoming", active["snapshot"], self.base,
+                edits["candidate"], "--allow", "attempts", "--note", "source-17")
+        result = self.call(*args)
+        self.assertEqual(result, self.call(*args))
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["derivation"], "proposal")
+        self.assertEqual(result["checks"], [])
+        self.assertIsNone(result["workspace"])
+        self.assertFalse((self.runs / "review/work").exists())
+        self.assertEqual(result["outputs"], ["attempts"])
+        self.call("adopt", "review", active["id"], fail=True)
+        self.call(*args[:-1], "changed", fail=True)
+        self.call("clean", "review")
+        checked = self.call("recheck", "verify", "review", "--check", self.check)
+        self.assertEqual(checked["from"], "review")
+        self.assertEqual(checked["note"], "source-17")
+        self.assertEqual(checked["candidate"], result["candidate"])
+        self.assertEqual(checked["status"], "passed")
+        self.assertEqual(self.call("status", "review"), result)
+        self.assertEqual(self.call("current"), active)
+        self.call("adopt", "verify", active["id"])
+        restored = self.root / "result"
+        subprocess.check_output([YARD, "restore", self.store, result["candidate"], restored])
+        self.assertEqual((restored / "metrics").read_text(), "local\n")
+        self.assertEqual((restored / "attempts").read_text(), "3\n")
+        self.assertNotEqual(result["candidate"], local["candidate"])
+
+    def test_proposal_rejects_overlap_bad_grants_and_execution(self):
+        edits = self.submit("upstream", {"metrics": "on"})
+        local = self.submit("local", {"metrics": "different"})
+        args = ("propose", "review", "incoming", self.base, self.base, edits["candidate"])
+        self.call(*args[:3], local["candidate"], *args[4:], "--allow", "metrics", fail=True)
+        for flags in ((), ("--allow", ".env"), ("--allow", "../metrics"),
+                      ("--allow", "timeout"), ("--check", self.check),
+                      ("--allow", "metrics", "--check", self.check)):
+            self.call(*args, *flags, fail=True)
+        self.call("status", "review", fail=True)
+        self.assertEqual(self.call("current"), self.seed)
+
     def test_restore_deleted_file_and_remove_added_subtree(self):
         names = ("metrics", "new", "new/run", "new/link", os.fsdecode(b"new/\xff"))
         args = [v for name in names for v in ("--allow", name)]

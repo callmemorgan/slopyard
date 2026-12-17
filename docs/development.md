@@ -85,6 +85,12 @@ See [composition rules and limitations](composition.md).
 
 ## Publish separately
 
+Use the [GitHub adapter](github.md) for a full-tree round trip through
+`origin`. Run `./dev github publish` to preview the current decision.
+Add `--push` to send it. For a contribution from GitHub, start with
+`./dev github import review-42 --pr 42` and inspect the resulting proposal
+before trusting its code. The manual patch workflow below remains available.
+
 The public checkout can lag the local decisions. `./dev patch` writes a
 binary-capable patch to stdout. It checks that the committed Git tree matches
 an earlier adopted source or the seed, that the working tree and index have
@@ -106,7 +112,7 @@ Commit through the normal public workflow. Run `./dev verify-mirror` to
 compare the committed Git tree with the selected snapshot before pushing.
 Both commands take an optional decision ID for publishing a series one
 step at a time. An already matching tree produces an empty patch.
-The helper never commits or pushes. Review the actual content for private
+`patch` and `verify-mirror` never commit or push. Review the actual content for private
 data. Scoped outputs cannot catch a credential copied into a selected file.
 
 Run `make check-dev` for the disposable mirror tests. Rebuild the runner

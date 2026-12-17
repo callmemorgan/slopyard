@@ -54,6 +54,26 @@ budget checker supplied the behavioral rule. Yard cannot infer a missing
 rule. The [executable tests](../tests/composition.py) also cover the
 successful case, selective undo and a conflict inside an added directory.
 
+## Bring in an external proposal
+
+```text
+yard propose STORE RUNS NAME JOB BASE BEFORE AFTER --allow PATH ... [--note TEXT]
+yard recheck STORE RUNS CHECKED NAME --check PROGRAM ...
+```
+
+An adapter can supply two verified snapshots and a grant. Yard takes the
+changes from `BEFORE` to `AFTER` at the granted paths and applies them to
+`BASE` with the same overlap checks used by replay. A directory grant
+covers its own entry. Include added parents and deleted children explicitly.
+The adapter can attach the source identities in the note.
+
+The result has `derivation=proposal`, no workspace, no checks and a terminal
+`unverified` verdict. Running propose again with the same job, base, grant,
+note and selected result returns the existing record. An adapter should
+use a new name for a new source revision. Inspect the exact candidate before
+starting a separate recheck on a trusted runner. A recheck runs code with
+the runner's access. Only a passed result can be adopted.
+
 ## Limits
 
 - Replay compares the source attempt's base and candidate. Undo swaps the

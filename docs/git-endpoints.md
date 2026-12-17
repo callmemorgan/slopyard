@@ -1,6 +1,12 @@
 # Git endpoints and migration
 
-**Design proposal.** Yard currently stores local [v1 snapshots](format.md). There is no Git importer, server, synchronization protocol or write endpoint yet. [Milestone 1.5](milestone-1.5.md) defines the boundary and its test cases.
+**Implemented today.** The [GitHub adapter](github.md) in the project driver
+can import a PR head or branch from `origin`, propose its changes on top of
+the current Yard decision, and publish an adopted full tree. The adapter
+records Git object IDs separately from Yard's [v1 snapshots](format.md).
+The Slop runner handles [proposals](composition.md#bring-in-an-external-proposal)
+without knowing about Git. A Git server, filtered projections and historical
+archives remain design proposals.
 
 A Yard can expose zero or more Git repositories. Each endpoint selects the paths, audience and history it may publish. Enabling one leaves native storage and recovery unchanged. We use **hybrid** to describe using both interfaces on the same work. It does not require a separate project type.
 
@@ -66,7 +72,7 @@ For example, a history containing a submodule can have an archive result of `com
 
 A Git-originated change also brings less information back. Preserve the submitted Git identity where promised. Do not infer missing task intent, test results or deployment approval. A native change outside an endpoint's scope should have no visible effect on that endpoint.
 
-## Start with read-only projections
+## Design for filtered read-only projections
 
 An endpoint configuration fixes its audience, allowed source paths, destination paths, metadata rules, history selection and Git object format. Reject conflicting destination paths. Use a distinct generation for a changed projection contract.
 
@@ -91,7 +97,7 @@ The first writable design should expose a dedicated proposal ref. A successful p
 
 ## Compatibility fixtures
 
-These are future adapter acceptance cases, separate from the native test suite. Run `make check-git` for the first row’s snapshot behavior, or try the example above.
+These cases include future archival and filtered endpoint behavior. Run `make check-git` for the first row’s snapshot behavior. Run `make check-dev` for the implemented full-tree GitHub adapter and its disposable remote.
 
 | Fixture | Required observation |
 | --- | --- |
@@ -104,4 +110,4 @@ These are future adapter acceptance cases, separate from the native test suite. 
 | Two pushes from the same basis, followed by a retry | No silent lost update. A duplicate submission returns the previous decision. A changed proposal requires a new identity. |
 | Source ref rewritten, endpoint scope narrowed, or adapter restarted | Preserve earlier archive records under their policy. Do not silently change published IDs, reuse stale mappings or advertise forbidden history. |
 
-A future hosted service can implement this adapter without making Git part of the compiler, the snapshot format or the independent recovery reader.
+A future hosted service can extend the adapter without making Git part of the compiler, the snapshot format or the independent recovery reader.

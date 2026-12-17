@@ -85,7 +85,7 @@ static void lock_and_exec(int argc, char **argv)
         validate_key(key);
     bool create = decision ? !strcmp(op, "seed") :
         !strcmp(op, "start") || !strcmp(op, "resume") || !strcmp(op, "recheck") ||
-        !strcmp(op, "replay") || !strcmp(op, "undo");
+        !strcmp(op, "replay") || !strcmp(op, "undo") || !strcmp(op, "propose");
     int store = directory(AT_FDCWD, argv[2]);
     close(directory(store, "blobs"));
     close(directory(store, "snapshots"));

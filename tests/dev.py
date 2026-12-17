@@ -12,13 +12,15 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 
 
-class Development(unittest.TestCase):
+class ProjectCase(unittest.TestCase):
+    git_ops = frozenset(("seed", "patch", "verify-mirror", "github"))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name) / "test mirror"
         (self.repo / "tests").mkdir(parents=True)
-        for name in ("dev", "yard", "yard-io", "yard-recover", "yard-run"):
+        for name in ("dev", "yard_git.py", "yard", "yard-io", "yard-recover", "yard-run"):
             shutil.copy2(PROJECT / name, self.repo / name)
         self.runs = self.repo / ".yard-runs"
         self.checks = [self.repo / "tests" / name for name in ("check-snapshots", "check-agents")]
@@ -27,7 +29,7 @@ class Development(unittest.TestCase):
         for program in self.checks:
             program.write_text("#!/bin/sh\nset -eu\ntest ! -e scratch\n: > scratch\ntest ! -e fail\n")
             program.chmod(0o755)
-        self.git("init", "-q")
+        self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Yard Test")
         self.git("config", "user.email", "yard@example.invalid")
         self.git("config", "commit.gpgsign", "false")
@@ -43,7 +45,7 @@ class Development(unittest.TestCase):
 
     def dev(self, *args, fail=False):
         env = os.environ.copy()
-        if args[0] not in ("seed", "patch", "verify-mirror"):
+        if args[0] not in self.git_ops:
             env["PATH"] = ""
         result = subprocess.run([sys.executable, self.repo / "dev", *args], check=False,
                                 env=env, cwd=self.repo.parent, capture_output=True, timeout=30)
@@ -53,8 +55,12 @@ class Development(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
             return result
         self.assertEqual(result.returncode, 0, result)
-        return result.stdout if args[0] == "patch" else json.loads(result.stdout)
+        if args[0] == "patch" or args[:2] == ("github", "diff"):
+            return result.stdout
+        return json.loads(result.stdout)
 
+
+class Development(ProjectCase):
     def test_next_task_precedes_publication(self):
         self.assertEqual(self.dev("verify-mirror"), self.seed)
         self.dev("start", "a", "source")

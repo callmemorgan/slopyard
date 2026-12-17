@@ -8,12 +8,13 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [GitHub integration](docs/github.md) imports PRs and branches as unverified proposals, checks an explicitly trusted snapshot, and publishes adopted source to a GitHub branch. Run `./dev github --help` from the mirror checkout.
 - [Developing Yard with Yard](docs/development.md) uses a local runner for changes to this project. The optional `./dev` helper starts a task from the last adopted source, runs the project checks and can export a verified patch for the public Git mirror.
 - [Replay and undo](docs/composition.md) apply a passed attempt's file changes or their inverse to another snapshot. The resulting candidate must pass its own checks before adoption.
 - [Local adoption](docs/adoption.md) lets a runner select a passing result as the next starting point. A second worker cannot silently replace that choice.
 - [Milestone 2](docs/milestone-2.md) implements isolated workspaces, recoverable attempts, scoped results and independent checks. A passing candidate still needs a separate decision before anyone adopts it.
 - [Milestone 1.5](docs/milestone-1.5.md) implements local handoffs and explicit policy checks. The v1 snapshot format and the original six commands keep their existing output.
-- [Git endpoints and migration](docs/git-endpoints.md) explains what a Git client could see, what migration could preserve and how overlapping projects could accept changes.
+- [Git endpoints and migration](docs/git-endpoints.md) covers the full-tree adapter and design options for filtered endpoints and archival imports.
 
 ## Build
 

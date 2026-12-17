@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Develop Yard with Yard. Only seed, patch and verify-mirror need Git."""
+"""Develop Yard with Yard. Git operations are confined to the project adapter."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -9,10 +10,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yard_git as transport
+
 ROOT = Path(__file__).resolve().parent
 STORE = ROOT / ".yard"
 RUNS = ROOT / ".yard-runs"
 CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
+GITHUB_JOB = "yard/github/"
 
 USAGE = """./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
@@ -25,44 +29,28 @@ USAGE = """./dev seed [SNAPSHOT]
 ./dev replay | undo NEW PREVIOUS
 ./dev adopt NAME
 ./dev patch [DECISION]                    # binary Git patch on stdout
-./dev verify-mirror [DECISION]"""
-
-
-def run(*args, cwd=ROOT, data=None, ok=(0,)):
-    result = subprocess.run(args, check=False, cwd=cwd, stdout=subprocess.PIPE, input=data)
-    if result.returncode not in ok:
-        raise SystemExit(f"dev: {args[0]} {args[1]} failed")
-    return result.stdout
+./dev verify-mirror [DECISION]
+./dev github import NAME (--pr NUMBER | --branch NAME)
+./dev github diff NAME
+./dev github check NEW IMPORT --trust CANDIDATE
+./dev github sync [--commit SHA]
+./dev github publish [--branch NAME] [--message SUBJECT] [--decision ID] [--push]"""
 
 
 def yard(op, *args):
-    return run(ROOT / "yard", op, *args)
+    try:
+        return subprocess.check_output([ROOT / "yard", op, *args], cwd=ROOT)
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"dev: yard {op} failed") from exc
 
 
 def record(op, *args):
     return json.loads(yard(op, STORE, RUNS, *args))
 
 
-def git_snapshot(tmp, store):
-    """Read this project's committed blobs literally. Never walk the checkout."""
-    if not (ROOT / ".git").exists():
-        raise SystemExit("dev: expected the mirror checkout at the root")
+def git_snapshot(tmp, store, revision=None):
     tree = tmp / "a"
-    tree.mkdir()
-    data = run("git", "ls-tree", "-rz", "--full-tree", "HEAD")
-    for entry in data.split(b"\0")[:-1]:
-        header, name = entry.split(b"\t", 1)
-        mode, kind, oid = header.split()
-        if kind != b"blob" or mode not in (b"100644", b"100755", b"120000"):
-            raise SystemExit(f"dev: unsupported Git entry {name!r}")
-        target = tree / os.fsdecode(name)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        content = run("git", "cat-file", "blob", oid)
-        if mode == b"120000":
-            target.symlink_to(os.fsdecode(content))
-        else:
-            target.write_bytes(content)
-            target.chmod(0o755 if mode == b"100755" else 0o644)
+    transport.read_tree(tree, revision or transport.head())
     return yard("save", store, tree).decode().strip()
 
 
@@ -77,10 +65,10 @@ def history(*cursor):
         cursor = [decision["previous"]]
 
 
-def mirror(op, target=None):
+def mirror(op, target=None, *, anchor=None):
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        base = git_snapshot(tmp, STORE if op == "seed" else tmp / "store")
+        base = git_snapshot(tmp, STORE if op == "seed" else tmp / "store", anchor)
         if op == "seed":
             return record("seed", base)
         choices = history()
@@ -90,25 +78,22 @@ def mirror(op, target=None):
         wanted = selected["snapshot"]
         yard("verify", STORE, wanted)
         if base == wanted:
-            return selected if op == "verify-mirror" else None
+            return (selected, b"") if op == "patch" else selected
         if op == "verify-mirror":
             raise SystemExit(f"dev: Git HEAD is {base}, expected {wanted}")
         if not any(d["snapshot"] == base for d in choices):
             raise SystemExit("dev: Git HEAD is not a predecessor of this decision")
         yard("restore", STORE, wanted, tmp / "b")
-        patch = run("git", "diff", "--no-index", "--binary", "--no-prefix",
-                    "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-                    "--", "a", "b", cwd=tmp, ok=(0, 1))
+        patch = transport.diff(tmp, binary=True)
         # Refuse a lossy projection (e.g. an empty directory) before emitting
         # any patch. Neither dry run modifies the real index or checkout.
         if patch:
-            run("git", "apply", "--binary", "-", data=patch, cwd=tmp / "a")
+            transport.git("apply", "--binary", "-", data=patch, cwd=tmp / "a")
         if yard("save", tmp / "store", tmp / "a").decode().strip() != wanted:
             raise SystemExit("dev: Git patch cannot represent this exact snapshot")
-        run("git", "diff", "--quiet", "HEAD", "--")
-        run("git", "diff", "--cached", "--quiet", "HEAD", "--")
-        run("git", "apply", "--check", "--index", "-", data=patch)
-        sys.stdout.buffer.write(patch)
+        transport.clean()
+        transport.git("apply", "--check", "--index", "-", data=patch)
+        return selected, patch
 
 
 def start(name, *paths):
@@ -145,6 +130,8 @@ def derive(op, name, source):
     if previous["status"] != "passed":
         raise SystemExit("dev: expected a passed source")
     current = record("current")
+    if op == "replay" and previous["job"].startswith(GITHUB_JOB):
+        raise SystemExit("dev: reimport the GitHub ref and review its new candidate")
     if op == "undo":
         # Byte equality alone cannot distinguish a later intentional return
         # to the same value. Check every intervening adoption as well.
@@ -161,16 +148,212 @@ def derive(op, name, source):
     return record(op, name, source, "yard/" + current["id"], current["snapshot"])
 
 
+def import_github(name, ref):
+    """Pin Git provenance and turn the delta into data, with no checker."""
+    anchor = transport.head()
+    endpoint = transport.endpoint()
+    active = record("current")
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        local = git_snapshot(tmp, tmp / "store", anchor)
+    if not any(d["snapshot"] == local for d in history(active["id"])):
+        raise SystemExit("dev: local Git HEAD is outside this Yard history")
+    tip = transport.remote_tip(ref)
+    if not tip:
+        raise SystemExit("dev: source ref not found at origin")
+    transport.fetch(tip)
+    common = transport.common_base(anchor, tip)
+    with tempfile.TemporaryDirectory() as directory:
+        before = git_snapshot(Path(directory), STORE, common)
+    with tempfile.TemporaryDirectory() as directory:
+        after = git_snapshot(Path(directory), STORE, tip)
+    paths = sorted(changed_paths(before, after))
+    if not paths:
+        raise SystemExit("dev: no source changes since the common Git base")
+    source = {
+        "type": "github.v1", "endpoint": endpoint, "ref": ref, "anchor": anchor,
+        "merge_base": common, "head": tip, "before": before, "after": after,
+    }
+    flags = [arg for path in paths for arg in ("--allow", bytes.fromhex(path))]
+    result = record("propose", name, GITHUB_JOB + active["id"], active["snapshot"],
+                    before, after, *flags, "--note", json.dumps(source, separators=(",", ":")))
+    return {**result, "github": source}
+
+
+def provenance(task):
+    if not task["job"].startswith(GITHUB_JOB):
+        raise SystemExit("dev: expected an imported GitHub task")
+    source = json.loads(task["note"])
+    if source.get("type") != "github.v1":
+        raise SystemExit("dev: unsupported GitHub proposal")
+    return source
+
+
+def ensure_fresh(task, current):
+    source = provenance(task)
+    if task["job"] != GITHUB_JOB + current["id"] or task["base"] != current["snapshot"]:
+        raise SystemExit("dev: Yard advanced, import again under a new name")
+    if source["endpoint"] != transport.endpoint() or source["anchor"] != transport.head():
+        raise SystemExit("dev: Git mirror changed, import again")
+    if transport.remote_tip(source["ref"]) != source["head"]:
+        raise SystemExit("dev: source ref moved or disappeared, import again")
+    return source
+
+
+def check_github(name, previous, trusted):
+    proposal = record("status", previous)
+    if proposal.get("derivation") != "proposal" or trusted != proposal["candidate"]:
+        raise SystemExit("dev: --trust must name the full reviewed proposal snapshot")
+    source = ensure_fresh(proposal, record("current"))
+    flags = [arg for program in CHECKS for arg in ("--check", program)]
+    result = record("recheck", name, previous, *flags)
+    return {**result, "github": source}
+
+
+def review_github(name):
+    proposal = record("status", name)
+    provenance(proposal)
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        yard("restore", STORE, proposal["base"], tmp / "a")
+        yard("restore", STORE, proposal["candidate"], tmp / "b")
+        sys.stdout.buffer.write(transport.diff(tmp, binary=False))
+
+
+def adopted_tip(publication, decision):
+    # A direct push to the mirror can become a parent only after this
+    # runner has checked and adopted that exact branch revision.
+    for choice in history(decision):
+        if not choice["attempt"]:
+            continue
+        task = record("status", choice["attempt"])
+        if task["job"].startswith(GITHUB_JOB):
+            source = provenance(task)
+            if (source["endpoint"] == publication.endpoint and source["ref"] == publication.ref
+                    and source["head"] == publication.tip and source["anchor"] == publication.anchor):
+                return True
+    return False
+
+
+def sync_github(commit):
+    """GitHub can merge a published branch under a different commit ID."""
+    current = record("current")
+    remote = transport.Publication(None)
+    if commit is not None and commit != remote.tip:
+        raise SystemExit("dev: expected the full current origin commit")
+    _, patch = mirror("patch", current["id"], anchor=remote.anchor)
+    if transport.projection_tree(remote.anchor, patch) != transport.tree_of(remote.tip):
+        raise SystemExit("dev: GitHub has different files, import the branch for review")
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        if git_snapshot(tmp, tmp / "store", remote.tip) != current["snapshot"]:
+            raise SystemExit("dev: GitHub tree does not reproduce the adopted snapshot")
+    if commit is not None:
+        remote.unchanged()
+        if record("current")["id"] != current["id"]:
+            raise SystemExit("dev: Yard advanced during sync, preview again")
+        remote.fast_forward(commit)
+        mirror("verify-mirror", current["id"])
+    return {"status": "preview" if commit is None else "in-sync",
+            "commit": remote.tip, "ref": remote.ref, "snapshot": current["snapshot"]}
+
+
+def publish_github(options):
+    current = record("current")
+    if options.decision is not None and options.decision != current["id"]:
+        raise SystemExit("dev: expected decision is no longer current")
+    publication = transport.Publication(options.branch)
+    if not publication.known() and not adopted_tip(publication, current["id"]):
+        raise SystemExit("dev: origin advanced, import the branch or sync an exact match")
+    _, patch = mirror("patch", current["id"], anchor=publication.anchor)
+    tree = transport.projection_tree(publication.anchor, patch)
+    snapshot = current["snapshot"]
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        if git_snapshot(tmp, tmp / "store", tree) != snapshot:
+            raise SystemExit("dev: prepared Git tree does not match the adopted snapshot")
+    subject = options.message or f"Publish Yard snapshot {snapshot[:12]}"
+    if len(subject.splitlines()) != 1 or "\n" in subject or "\r" in subject:
+        raise SystemExit("dev: expected a single public subject")
+    plan = {
+        "type": "github.publication.v1", "decision": current["id"], "snapshot": snapshot,
+        "remote": transport.REMOTE, "ref": publication.ref, "previous": publication.tip,
+        "parent": publication.parent, "tree": tree, "message": subject,
+        "creates_commit": transport.tree_of(publication.parent) != tree,
+    }
+    if not options.push:
+        return {**plan, "status": "preview"}
+    if record("current")["id"] != current["id"]:
+        raise SystemExit("dev: Yard advanced during publication, preview again")
+    commit = publication.send(tree, snapshot, subject)
+    if publication.ref == publication.local:
+        mirror("verify-mirror", current["id"])
+    status = "published" if publication.tip != commit else "in-sync"
+    return {**plan, "commit": commit, "status": status}
+
+
+def github(args):
+    parser = argparse.ArgumentParser(prog="./dev github", allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    incoming = actions.add_parser("import", help="fetch a proposal without executing it", allow_abbrev=False)
+    incoming.add_argument("name")
+    refs = incoming.add_mutually_exclusive_group(required=True)
+    refs.add_argument("--pr", type=int)
+    refs.add_argument("--branch")
+    actions.add_parser("diff", help="view the proposed change").add_argument("name")
+    check = actions.add_parser("check", help="execute checks on reviewed, trusted code", allow_abbrev=False)
+    check.add_argument("name")
+    check.add_argument("proposal")
+    check.add_argument("--trust", required=True, metavar="CANDIDATE",
+                       help="allow host execution for this exact reviewed snapshot ID")
+    sync = actions.add_parser("sync", help="fast-forward an exact GitHub mirror", allow_abbrev=False)
+    sync.add_argument("--commit", metavar="SHA", help="move the checkout to this verified commit")
+    publish = actions.add_parser("publish", help="preview a publication or push it", allow_abbrev=False)
+    publish.add_argument("--branch", help="target branch on origin (defaults to the current branch)")
+    publish.add_argument("--decision", help="require this exact current Yard decision")
+    publish.add_argument("--message", help="public commit subject")
+    publish.add_argument("--push", action="store_true", help="publish the verified tree to origin")
+    options = parser.parse_args(args)
+    if options.action == "import":
+        if options.pr is not None:
+            if options.pr < 1:
+                parser.error("expected a positive pull request number")
+            ref = f"refs/pull/{options.pr}/head"
+        else:
+            ref = transport.branch_ref(options.branch)
+        return import_github(options.name, ref)
+    if options.action == "check":
+        return check_github(options.name, options.proposal, options.trust)
+    if options.action == "diff":
+        return review_github(options.name)
+    if options.action == "sync":
+        return sync_github(options.commit)
+    return publish_github(options)
+
+
 def main(op, *args):
     os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
+    if op == "github":
+        return github(args)
+    if op == "patch" and len(args) <= 1:
+        _, patch = mirror(op, *args)
+        sys.stdout.buffer.write(patch)
+        return
     if op == "seed" and len(args) == 1:
         return record("seed", args[0])
-    if op in ("seed", "patch", "verify-mirror") and len(args) <= 1:
+    if op in ("seed", "verify-mirror") and len(args) <= 1:
         return mirror(op, *args)
     if op == "start" and args:
         return start(*args)
     if op == "adopt" and len(args) == 1:
-        expected = project_task(args[0])["job"].removeprefix("yard/")
+        task = project_task(args[0])
+        if task["job"].startswith(GITHUB_JOB):
+            expected = task["job"].removeprefix(GITHUB_JOB)
+            active = record("current")
+            if active["attempt"] != args[0] or active["previous"] != expected:
+                ensure_fresh(task, active)
+        else:
+            expected = task["job"].removeprefix("yard/")
         return record("adopt", args[0], expected)
     if op in ("replay", "undo") and len(args) == 2:
         return derive(op, *args)
@@ -195,5 +378,7 @@ if __name__ == "__main__":
         raise SystemExit(f"dev: {error}") from error
     if reply is not None:
         print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
-        if sys.argv[1] in ("finish", "retry", "recheck", "replay", "undo") and reply.get("status") in ("failed", "unverified"):
+        checking = sys.argv[1] in ("finish", "retry", "recheck", "replay", "undo")
+        checking = checking or sys.argv[1:3] == ["github", "check"]
+        if checking and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)

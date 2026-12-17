@@ -63,7 +63,7 @@ pub fn render(state:State)->Bytes = {
   buf_append(dst,",\"resumed_from\":")
   optional(dst,p.origin)
   buf_append(dst,",\"workspace\":")
-  if p.parent!="" && p.origin=="" then buf_append(dst,"null")
+  if p.derived=="proposal" || (p.parent!="" && p.origin=="") then buf_append(dst,"null")
   else quote(dst,join_bytes(p.key,"/work"))
   buf_append(dst,",\"checkpoint\":")
   optional(dst,state.checkpoint)

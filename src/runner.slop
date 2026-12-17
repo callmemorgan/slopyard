@@ -15,7 +15,7 @@ use json.{read_json}
 
 fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
 
-pub fn runner_op(op:Bytes)->Bool = derived(op) || op=="start" || op=="checkpoint" ||
+pub fn runner_op(op:Bytes)->Bool = derived(op) || op=="propose" || op=="start" || op=="checkpoint" ||
   op=="resume" || op=="recheck" || op=="retry" || op=="abandon" || op=="finish" || op=="status" || op=="clean"
 
 pub fn run()->Result[Bytes,Bytes] = {
@@ -23,7 +23,8 @@ pub fn run()->Result[Bytes,Bytes] = {
     return Err("expected STORE RUNS ATTEMPT and an alphanumeric attempt name")
   }
   let op=arg(0)
-  if (derived(op) && argc()!=7) || (op=="start" && (argc()<6 || argc()%2!=0)) ||
+  if (derived(op) && argc()!=7) || (op=="propose" && (argc()<10 || argc()%2!=0)) ||
+     (op=="start" && (argc()<6 || argc()%2!=0)) ||
      (op=="resume" && argc()!=5) || (op=="recheck" && (argc()<5 || argc()%2!=1)) ||
      (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
      (op=="checkpoint" && argc()!=4 && argc()!=6) ||
@@ -258,6 +259,41 @@ fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
   checks(loc,frozen)
 }
 
+// Treat an external delta as data. The runner supplies its exact grant.
+// Only a subsequent recheck can execute anything from the new snapshot.
+fn propose(loc:Location,key record:Bytes)->Result[State,Bytes] = {
+  let job=arg(5)
+  let base=arg(6)
+  let before=arg(7)
+  let after=arg(8)
+  if !valid_operation(job) || !valid_id(base) || !valid_id(before) || !valid_id(after) {
+    return Err("expected a job and three snapshot IDs")
+  }
+  let allowed=word_map()
+  let mut i=9
+  while i<argc() && arg(i)=="--allow" decreases argc()-i {
+    add_path(allowed,arg(i+1))?
+    i=i+2
+  }
+  if map_len(allowed)==0 { return Err("proposal requires --allow PATH") }
+  let message=note(i)?
+  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings())
+  let names=paths(allowed)
+  let change=transfer(loc.store,before,after,base,names)?
+  let a=Answer("ready",message,change.outputs,change.deletions)
+  selected(plan,a)?
+  let proposal=State(plan,"","",a,"unverified",change.id,strings())
+  if record!="" {
+    let prior=load(record,key)?
+    if !same_plan(plan,prior.plan) || !same_answer(a,prior.answer) || prior.candidate!=change.id {
+      return Err("different proposal for existing attempt")
+    }
+    return Ok(prior)
+  }
+  persist(proposal)?
+  Ok(proposal)
+}
+
 // Resolve an interrupted transition without erasing the workspace or losing
 // the frozen answer. Checks never attempted cannot count as passes.
 fn abandon(state:State)->Result[State,Bytes] = {
@@ -279,6 +315,7 @@ fn abandon(state:State)->Result[State,Bytes] = {
 
 fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
   let record=invoke("yard-run","read","","","","")?
+  if op=="propose" { return propose(loc,key,record) }
   if op=="recheck" || derived(op) {
     if record!="" { return Err("attempt exists, use retry or a new key") }
     if derived(op) { return derive(loc,key,op) }

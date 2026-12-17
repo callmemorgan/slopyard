@@ -96,6 +96,7 @@ check-git: all
 
 check-dev: all
 	$(PYTHON) tests/dev.py
+	$(PYTHON) tests/github.py
 
 # Only preparation needs project history. Exercise the original single-file
 # reader against new saves with no Git, Slop or other tools on PATH.
