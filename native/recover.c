@@ -1,0 +1,399 @@
+#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+
+#include <errno.h>
+#include <fcntl.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char hex[] = "0123456789abcdef";
+static const int dir_flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+struct entry {
+    char kind;
+    char *id;
+    char *path;
+};
+
+static bool valid_id(const char *id)
+{
+    return strlen(id) == 64 && strspn(id, hex) == 64;
+}
+
+static void encode(char *out, const unsigned char *bytes, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        *out++ = hex[bytes[i] >> 4];
+        *out++ = hex[bytes[i] & 15];
+    }
+    *out = 0;
+}
+
+/* If leaf is requested, stop at the parent. Never follow even intermediate links. */
+static int walk(int root, char *path, char **leaf)
+{
+    int fd = openat(root, *path == '/' ? "/" : ".", O_PATH | dir_flags);
+    while (fd >= 0) {
+        path += strspn(path, "/");
+        char *end = strchr(path, '/');
+        if (!end && leaf) {
+            *leaf = path;
+            break;
+        }
+        if (!*path)
+            break;
+        if (end)
+            *end = 0;
+        int next = openat(fd, path, O_PATH | dir_flags);
+        close(fd);
+        fd = next;
+        if (!end)
+            break;
+        *end = '/';
+        path = end + 1;
+    }
+    return fd;
+}
+
+static bool same_dir(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+/* Check actual ancestors, including when the caller used relative paths or "..". */
+static bool outside_store(int store, int parent)
+{
+    struct stat boundary, here;
+    if (fstat(store, &boundary) < 0 || fstat(parent, &here) < 0)
+        return false;
+    int fd = dup(parent);
+    bool outside = false;
+    while (fd >= 0 && !same_dir(&here, &boundary)) {
+        int up = openat(fd, "..", O_PATH | dir_flags);
+        close(fd);
+        fd = up;
+        struct stat child = here;
+        if (fd < 0 || fstat(fd, &here) < 0)
+            break;
+        if (same_dir(&child, &here)) {
+            outside = true;
+            break;
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    return outside;
+}
+
+/* Hash the same bytes we consume. Only manifests and link targets need buffering. */
+static bool object(int dir, const char *id, int output, char **text)
+{
+    int fd = openat(dir, id, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+
+    struct stat st;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    unsigned char buf[65536], digest[EVP_MAX_MD_SIZE];
+    char actual[65], *data = NULL;
+    size_t used = 0;
+    bool ok = false;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || !ctx ||
+        EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) != 1)
+        goto done;
+    if (text) {
+        if ((uintmax_t)st.st_size >= SIZE_MAX)
+            goto done;
+        data = malloc((size_t)st.st_size + 1);
+        if (!data)
+            goto done;
+    }
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0)
+            goto done;
+        if (!n)
+            break;
+        if (EVP_DigestUpdate(ctx, buf, (size_t)n) != 1)
+            goto done;
+        if (text) {
+            if ((size_t)n > (size_t)st.st_size - used || memchr(buf, 0, (size_t)n))
+                goto done;
+            memcpy(data + used, buf, (size_t)n);
+            used += (size_t)n;
+        }
+        if (output >= 0) {
+            for (ssize_t pos = 0; pos < n;) {
+                ssize_t written = write(output, buf + pos, (size_t)(n - pos));
+                if (written <= 0)
+                    goto done;
+                pos += written;
+            }
+        }
+    }
+    if (EVP_DigestFinal_ex(ctx, digest, NULL) != 1)
+        goto done;
+    encode(actual, digest, 32);
+    if (strcmp(actual, id))
+        goto done;
+    if (text) {
+        if (used != (size_t)st.st_size)
+            goto done;
+        data[used] = 0;
+        *text = data;
+        data = NULL;
+    }
+    ok = true;
+done:
+    free(data);
+    EVP_MD_CTX_free(ctx);
+    close(fd);
+    return ok;
+}
+
+static bool safe_path(const char *path, bool target)
+{
+    if (!*path || *path == '/')
+        return false;
+    for (;;) {
+        size_t n = strcspn(path, "/");
+        if (n == 2 && !memcmp(path, "..", 2))
+            return false;
+        if (!target && (!n || (n == 1 && *path == '.')))
+            return false;
+        if (!path[n])
+            return true;
+        path += n + 1;
+    }
+}
+
+static bool decode_path(char *path)
+{
+    char *out = path;
+    for (const char *p = path; *p; p += 2) {
+        const char *hi = strchr(hex, p[0]);
+        const char *lo = strchr(hex, p[1]);
+        if (!hi || !lo || !p[1] || (hi == hex && lo == hex))
+            return false;
+        *out++ = (char)((hi - hex) * 16 + (lo - hex));
+    }
+    *out = 0;
+    return safe_path(path, false);
+}
+
+static int compare_path(const void *path, const void *item)
+{
+    const struct entry *e = item;
+    return strcmp(path, e->path);
+}
+
+/* Keep pointers into the verified manifest. Earlier entries form a sorted index. */
+static bool parse(char *data, struct entry **entries, size_t *count)
+{
+    static const char header[] = "yard-snapshot-v1\n";
+    if (strncmp(data, header, sizeof header - 1))
+        return false;
+    char *line = data + sizeof header - 1;
+    size_t n = 0;
+    for (char *p = line; *p; p++)
+        n += *p == '\n';
+    struct entry *items = calloc(n, sizeof *items);
+    if (n && !items)
+        return false;
+    *entries = items;
+    *count = n;
+    for (size_t i = 0; i < n; i++) {
+        struct entry *e = &items[i];
+        char *end = strchr(line, '\n');
+        *end = 0;
+        if (!*line || !strchr("dfxl", *line) || line[1] != ' ')
+            return false;
+        e->kind = line[0];
+        e->id = line + 2;
+        char *space = strchr(e->id, ' ');
+        if (!space)
+            return false;
+        *space = 0;
+        if (e->kind == 'd' ? strcmp(e->id, "-") != 0 : !valid_id(e->id))
+            return false;
+        e->path = space + 1;
+        if (!decode_path(e->path) || (i && strcmp(items[i - 1].path, e->path) >= 0))
+            return false;
+        char *slash = strrchr(e->path, '/');
+        if (slash) {
+            *slash = 0;
+            const struct entry *parent = bsearch(e->path, items, i, sizeof *items, compare_path);
+            *slash = '/';
+            if (!parent || parent->kind != 'd')
+                return false;
+        }
+        line = end + 1;
+    }
+    return !*line;
+}
+
+/* A negative parent means verify only. */
+static bool apply(int blobs, const struct entry *e, int parent, const char *name)
+{
+    if (e->kind == 'd') {
+        if (parent < 0)
+            return true;
+        if (mkdirat(parent, name, 0755) < 0)
+            return false;
+        if (fchmodat(parent, name, 0755, AT_SYMLINK_NOFOLLOW) == 0)
+            return true;
+        unlinkat(parent, name, AT_REMOVEDIR);
+        return false;
+    }
+    if (e->kind == 'l') {
+        char *target = NULL;
+        bool ok = object(blobs, e->id, -1, &target) && safe_path(target, true) &&
+                  (parent < 0 || symlinkat(target, parent, name) == 0);
+        free(target);
+        return ok;
+    }
+    if (parent < 0)
+        return object(blobs, e->id, -1, NULL);
+
+    int fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    bool ok = object(blobs, e->id, fd, NULL) && fchmod(fd, e->kind == 'x' ? 0755 : 0644) == 0;
+    if (close(fd) < 0)
+        ok = false;
+    if (!ok)
+        unlinkat(parent, name, 0);
+    return ok;
+}
+
+static bool recover(int store, int blobs, struct entry *entries, size_t count, char *dest)
+{
+    int parent = -1, staging = -1, root = -1;
+    char *name = NULL;
+    char stage[sizeof ".yard-recover-" + 32] = ".yard-recover-";
+    const char *error = "unsafe or unavailable destination";
+    size_t done = 0;
+    bool ok = false;
+    if (dest) {
+        size_t len = strlen(dest);
+        while (len && dest[len - 1] == '/')
+            dest[--len] = 0;
+        parent = walk(AT_FDCWD, dest, &name);
+        struct stat st;
+        unsigned char random[16];
+        if (parent < 0 || !*name || !outside_store(store, parent) ||
+            fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT ||
+            RAND_bytes(random, sizeof random) != 1)
+            goto out;
+        encode(stage + strlen(stage), random, sizeof random);
+        error = "cannot prepare staging directory";
+        signal(SIGXFSZ, SIG_IGN); /* Treat file size limits as ordinary write errors. */
+        umask(0);
+        if (!strcmp(stage, name) || mkdirat(parent, stage, 0700) < 0)
+            goto out;
+        staging = openat(parent, stage, O_PATH | dir_flags);
+        if (staging < 0) {
+            unlinkat(parent, stage, AT_REMOVEDIR);
+            goto out;
+        }
+        /* The wrapper stays private even after the tree gets its final mode. */
+        if (mkdirat(staging, "tree", 0700) < 0)
+            goto out;
+        root = openat(staging, "tree", O_RDONLY | dir_flags);
+        if (root < 0)
+            goto out;
+    }
+    error = dest ? "invalid blob or failed to restore entry" : "missing or invalid blob";
+    for (; done < count; done++) {
+        char *leaf = NULL;
+        int dir = -1;
+        if (dest && (dir = walk(root, entries[done].path, &leaf)) < 0)
+            goto out;
+        bool valid = apply(blobs, &entries[done], dir, leaf);
+        if (dir >= 0)
+            close(dir);
+        if (!valid)
+            goto out;
+    }
+    error = "cannot publish destination";
+    ok = !dest || (fchmod(root, 0755) == 0 && outside_store(store, parent) &&
+                   renameat2(staging, "tree", parent, name, RENAME_NOREPLACE) == 0);
+out:
+    if (!ok && root >= 0) {
+        /* Reverse manifest order removes children before their parents. */
+        while (done) {
+            struct entry *e = &entries[--done];
+            char *leaf;
+            int dir = walk(root, e->path, &leaf);
+            if (dir >= 0) {
+                unlinkat(dir, leaf, e->kind == 'd' ? AT_REMOVEDIR : 0);
+                close(dir);
+            }
+        }
+    }
+    if (root >= 0)
+        close(root);
+    if (staging >= 0) {
+        if (!ok)
+            unlinkat(staging, "tree", AT_REMOVEDIR);
+        close(staging);
+        if (unlinkat(parent, stage, AT_REMOVEDIR) < 0)
+            perror("yard-recover: removing staging directory");
+    }
+    if (parent >= 0)
+        close(parent);
+    if (!ok)
+        fprintf(stderr, "yard-recover: %s\n", error);
+    return ok;
+}
+
+int main(int argc, char **argv)
+{
+    bool restore = argc == 5 && !strcmp(argv[1], "restore");
+    if (!restore && !(argc == 4 && !strcmp(argv[1], "verify"))) {
+        fputs("usage: yard-recover verify STORE ID | yard-recover restore STORE ID DEST\n", stderr);
+        return 2;
+    }
+    const char *id = argv[3];
+    if (!*argv[2] || !valid_id(id)) {
+        fputs("yard-recover: invalid store path or snapshot ID\n", stderr);
+        return 1;
+    }
+    int store = walk(AT_FDCWD, argv[2], NULL);
+    if (store < 0) {
+        perror("yard-recover: opening store");
+        return 1;
+    }
+    int snapshots = openat(store, "snapshots", O_PATH | dir_flags);
+    int blobs = openat(store, "blobs", O_PATH | dir_flags);
+    char *data = NULL;
+    struct entry *entries = NULL;
+    size_t count = 0;
+    bool ok = snapshots >= 0 && blobs >= 0 && object(snapshots, id, -1, &data) &&
+              parse(data, &entries, &count);
+    if (snapshots >= 0)
+        close(snapshots);
+    if (!ok) {
+        fputs("yard-recover: missing or invalid store or manifest\n", stderr);
+    } else {
+        ok = recover(store, blobs, entries, count, restore ? argv[4] : NULL);
+    }
+    if (blobs >= 0)
+        close(blobs);
+    close(store);
+    free(entries);
+    free(data);
+    if (ok && (puts(id) == EOF || fflush(stdout) == EOF)) {
+        perror("yard-recover: writing snapshot ID");
+        return 1;
+    }
+    return ok ? 0 : 1;
+}

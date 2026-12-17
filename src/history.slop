@@ -1,0 +1,95 @@
+// A manifest is an ordered sequence. The path's lowercase hex encoding
+// preserves byte ordering, including names which cannot be decoded as UTF-8.
+pub fn header()->Bytes = "yard-snapshot-v1\n"
+
+pub fn valid_id(value:Bytes)->Bool = {
+  if value.len!=64 { return false }
+  for i in 0..value.len {
+    if !contains("0123456789abcdef",value[i]) { return false }
+  }
+  true
+}
+
+fn hex_path(dst:Buffer,path:Bytes)->Unit = {
+  let digits="0123456789abcdef"
+  for i in 0..path.len {
+    let b=widen(path[i])
+    buf_push(dst,digits[b/16])
+    buf_push(dst,digits[b%16])
+  }
+}
+
+pub fn record(dst:Buffer,path reply:Bytes)->Result[Unit,Bytes] = {
+  if reply!="d -\n" {
+    if reply.len!=67 || !contains("fxl",reply[0]) || reply[1]!=32 ||
+       !valid_id(reply[2..66]) || reply[66]!=10 { return Err("invalid blob response") }
+  }
+  buf_append(dst,reply[0..reply.len-1])
+  buf_push(dst,32)
+  hex_path(dst,path)
+  buf_push(dst,10)
+  Ok()
+}
+
+// The independent reader validates both snapshots before comparison.
+type Entry = {kind:Bytes,id:Bytes,path:Bytes,next:usize}
+
+fn entry(data:Bytes,start:usize)->Entry = {
+  if start==data.len { return Entry("","","",start) }
+  let end=find_byte(data,start,10)
+  let space=find_byte(data,start+2,32)
+  Entry(data[start..start+1],data[start+2..space],data[space+1..end],end+1)
+}
+
+fn describe(dst:Buffer,item:Entry)->Unit = {
+  if item.path=="" {
+    buf_append(dst,"null")
+    return ()
+  }
+  buf_append(dst,"{\"kind\":\"")
+  buf_append(dst,item.kind)
+  buf_append(dst,"\",\"id\":")
+  if item.kind=="d" then buf_append(dst,"null")
+  else {
+    buf_push(dst,34)
+    buf_append(dst,item.id)
+    buf_push(dst,34)
+  }
+  buf_push(dst,125)
+}
+
+fn change(dst:Buffer,path:Bytes,before after:Entry)->Unit = {
+  buf_append(dst,"{\"path_hex\":\"")
+  buf_append(dst,path)
+  buf_append(dst,"\",\"before\":")
+  describe(dst,before)
+  buf_append(dst,",\"after\":")
+  describe(dst,after)
+  buf_append(dst,"}\n")
+}
+
+// A parsed final entry is still pending even when next is at EOF.
+fn remaining(data:Bytes,item:Entry)->usize =
+  if item.path=="" then 0 else data.len-item.next+1
+
+pub fn diff(left right:Bytes)->Bytes = {
+  let output=buffer()
+  let missing=Entry("","","",0)
+  let mut a=entry(left,header().len)
+  let mut b=entry(right,header().len)
+  while a.path!="" || b.path!="" decreases remaining(left,a)+remaining(right,b) {
+    let order=compare_bytes(a.path,b.path)
+    if b.path=="" || (a.path!="" && order==0) then {
+      change(output,a.path,a,missing)
+      a=entry(left,a.next)
+    } else if a.path=="" || order==2 then {
+      change(output,b.path,missing,b)
+      b=entry(right,b.next)
+    } else {
+      if a.id!=b.id || a.kind!=b.kind { change(output,a.path,a,b) }
+      a=entry(left,a.next)
+      b=entry(right,b.next)
+    }
+  }
+  buf_take_bytes(output)
+}

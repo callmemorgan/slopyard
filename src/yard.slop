@@ -1,0 +1,182 @@
+use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot,trim_slashes}
+use std.process.{Status,Report,capture,batch,enqueue,run_batch}
+use std.io.{read}
+use history.{header,valid_id,record,diff}
+
+// Locate the two native helpers beside this executable, never in the
+// directory being captured. Arguments and file contents bypass the shell.
+fn helper(tool:Bytes)->Result[Bytes,Bytes] = {
+  let exe=real_path("/proc/self/exe")
+  let slash=rfind_byte(exe,exe.len,47)
+  if slash==exe.len { return Err("cannot find Yard executable") }
+  Ok(join_bytes(exe[0..slash+1],tool))
+}
+
+fn response(reply:Report,op:Bytes)->Result[Bytes,Bytes] = {
+  match reply.status {
+    Exited(code) => {
+      if code==0 { return Ok(reply.stdout) }
+      err_bytes(reply.stderr)
+      Err(join_bytes("helper failed during ",op))
+    },
+    LaunchError(code) => Err(join_bytes("cannot launch helper for ",op)),
+    CaptureError(code) => Err("cannot capture helper output"),
+    Signalled(signal) => Err("helper was interrupted"),
+    TimedOut => Err("helper timed out"),
+    OutputLimit => Err("helper output limit exceeded")
+  }
+}
+
+fn invoke(tool op store first second input:Bytes)->Result[Bytes,Bytes] = {
+  let path=helper(tool)?
+  let mut args=Vec[Bytes]()
+  args.push(path)
+  args.push(op)
+  args.push(store)
+  if first!="" { args.push(first) }
+  if second!="" { args.push(second) }
+  response(capture(args,input),op)
+}
+
+// Reports keep submission order, so independent objects can finish in
+// any order without changing the manifest.
+fn save_batch(writer store root:Bytes,tree:PathTree,prefix first count:usize,dst:Buffer)->Result[Unit,Bytes] = {
+  let mut jobs=batch()
+  for i in first..first+count {
+    let full=tree_path(tree,i)
+    let mut args=Vec[Bytes]()
+    args.push(writer)
+    args.push("put")
+    args.push(store)
+    args.push(root)
+    args.push(full[prefix..full.len])
+    enqueue(mut jobs,args,"")
+  }
+  let replies=run_batch(jobs,0)
+  if replies.len!=count { return Err("incomplete writer response") }
+  for j in 0..count {
+    let full=tree_path(tree,first+j)
+    let reply=response(replies[j],"put")?
+    record(dst,full[prefix..full.len],reply)?
+  }
+  Ok()
+}
+
+// Refuse the whole input rather than silently omitting files. The local
+// bootstrap format has no private or encrypted layer.
+fn reserved(name:Bytes)->Bool =
+  name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.")
+
+fn save(store raw:Bytes)->Result[Bytes,Bytes] = {
+  let root=trim_slashes(raw)
+  let canonical=real_path(root)
+  if canonical=="" || canonical=="/" { return Err("expected a source directory other than /") }
+  let slash=rfind_byte(canonical,canonical.len,47)
+  if reserved(canonical[slash+1..canonical.len]) { return Err("reserved input directory") }
+  let initialized=invoke("yard-io","init",store,root,"","")?
+  if initialized!="" { return Err("unexpected init response") }
+  let mut opts=tree_options()
+  enable(mut opts,Metadata)
+  enable(mut opts,SortPaths)
+  let tree=snapshot(root,opts,1)
+  if tree_len(tree)==0 || tree_error(tree,0)!=0 { return Err("cannot scan source directory") }
+  let prefix=tree_path(tree,0).len+1
+  // Complete the policy check before sending any file bytes to storage.
+  for i in 1..tree_len(tree) {
+    let full=tree_path(tree,i)
+    if tree_error(tree,i)!=0 { return Err(join_bytes("cannot scan ",full)) }
+    let path=full[prefix..full.len]
+    if reserved(tree_name(tree,i)) {
+      return Err(join_bytes("reserved input, use a clean export: ",path))
+    }
+  }
+  let manifest=buffer()
+  buf_append(manifest,header())
+  let writer=helper("yard-io")?
+  let mut first=1
+  while first<tree_len(tree) decreases tree_len(tree)-first {
+    let left=tree_len(tree)-first
+    let count=if left<8 then left else 8
+    let mut failed=false
+    scratch {
+      match save_batch(writer,store,root,tree,prefix,first,count,manifest) {
+        Ok => (),
+        Err(message) => {
+          err_line(message)
+          failed=true
+        }
+      }
+    }
+    if failed { return Err("snapshot was not saved") }
+    first=first+count
+  }
+  let result=invoke("yard-io","seal",store,"","",buf_bytes(manifest))?
+  if result.len!=65 || result[64]!=10 || !valid_id(result[0..64]) { return Err("invalid snapshot response") }
+  Ok(result)
+}
+
+fn snapshots(store:Bytes)->Result[Bytes,Bytes] = {
+  let mut opts=tree_options()
+  enable(mut opts,SortPaths)
+  enable(mut opts,MaxDepth(1))
+  let tree=snapshot(join_bytes(store,"/snapshots"),opts,1)
+  if tree_len(tree)==0 || tree_error(tree,0)!=0 || !tree_is(tree,0,Directory) {
+    return Err("cannot list snapshots")
+  }
+  let output=buffer()
+  for i in 1..tree_len(tree) {
+    if tree_error(tree,i)!=0 { return Err("cannot read snapshot entry") }
+    let name=tree_name(tree,i)
+    if tree_is(tree,i,File) && valid_id(name) {
+      buf_append(output,name)
+      buf_push(output,10)
+    }
+  }
+  Ok(buf_take_bytes(output))
+}
+
+fn manifest(store id:Bytes)->Result[Bytes,Bytes] = {
+  let verified=invoke("yard-recover","verify",store,id,"","")?
+  if verified!=join_bytes(id,"\n") { return Err("unexpected verification response") }
+  let path=join_bytes(join_bytes(store,"/snapshots/"),id)
+  match read(path) {
+    Ok(data) => Ok(data),
+    Err(error) => Err("cannot read verified manifest")
+  }
+}
+
+fn usage()->Bytes =
+  "yard save STORE ROOT\nyard list STORE\nyard manifest STORE ID\nyard diff STORE LEFT RIGHT\nyard verify STORE ID\nyard restore STORE ID DEST\n"
+
+fn command()->Result[Bytes,Bytes] = {
+  if argc()==1 && arg(0)=="--help" { return Ok(usage()) }
+  if argc()<2 || arg(1)=="" { return Err(usage()) }
+  let op=arg(0)
+  let store=arg(1)
+  if argc()==2 && op=="list" { return snapshots(store) }
+  if argc()<3 || arg(2)=="" { return Err(usage()) }
+  if argc()==3 && op=="save" { return save(store,arg(2)) }
+  if argc()==3 && op=="manifest" { return manifest(store,arg(2)) }
+  if argc()==4 && op=="diff" {
+    let left=manifest(store,arg(2))?
+    let right=manifest(store,arg(3))?
+    return Ok(diff(left,right))
+  }
+  if (op=="verify" && argc()==3) || (op=="restore" && argc()==4 && arg(3)!="") {
+    let dest=if argc()==4 then arg(3) else ""
+    return invoke("yard-recover",op,store,arg(2),dest,"")
+  }
+  Err(usage())
+}
+
+fn main()->usize = match command() {
+  Ok(output) => {
+    print_bytes(output)
+    0
+  },
+  Err(message) => {
+    err_bytes("yard: ")
+    err_line(message)
+    1
+  }
+}

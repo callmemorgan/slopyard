@@ -1,0 +1,29 @@
+name: Bootstrap
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make toolchain
+      - run: make check
+      - name: Restore and rebuild both projects, then check the known compiler tree
+        shell: bash
+        run: |
+          make bootstrap | tee "$RUNNER_TEMP/bootstrap.log"
+          grep -Fx "Slop: $(cat slop.snapshot)" "$RUNNER_TEMP/bootstrap.log"
