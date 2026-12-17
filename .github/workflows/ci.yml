@@ -13,6 +13,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  proposal:
+    name: Preview Yard proposal
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: make toolchain
+      - run: make -j2 all
+      - name: Import the PR as data with the base revision's runner
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ./dev seed
+          ./dev github import incoming --pr "$PR_NUMBER" > "$RUNNER_TEMP/proposal.json"
+          python3 - "$RUNNER_TEMP/proposal.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1]) as f:
+              proposal = json.load(f)
+          source = proposal["github"]
+          if source["head"] != os.environ["PR_HEAD"] or source["anchor"] != os.environ["PR_BASE"]:
+              sys.exit("The PR head or base moved. Review the latest run.")
+          if proposal["status"] != "unverified" or proposal["checks"] or proposal["workspace"]:
+              sys.exit("Expected a data-only proposal")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("### Yard proposal\n", file=out)
+              print(f"- Git head `{source['head']}`", file=out)
+              print(f"- Yard base `{proposal['base']}`", file=out)
+              print(f"- Yard candidate `{proposal['candidate']}`", file=out)
+              print(f"- {len(proposal['outputs'])} outputs and {len(proposal['deletions'])} deletions", file=out)
+              print("\nThis preview has no checks or adoption. Review your local candidate separately.", file=out)
+          PY
+
   roundtrip:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -28,6 +68,11 @@ jobs:
         run: |
           ./dev seed
           ./dev verify-mirror
+          claimed=$(git log -1 --format='%(trailers:key=Yard-Snapshot,valueonly)')
+          if [ -n "$claimed" ]; then
+            actual=$(./dev current | python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshot"])')
+            test "$claimed" = "$actual"
+          fi
       - name: Restore and rebuild both projects, then check the known compiler tree
         shell: bash
         run: |

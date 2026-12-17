@@ -30,6 +30,14 @@ private attempt note identify the endpoint fingerprint, ref, local Git
 anchor, merge base, source commit and source snapshot IDs. A ref identifies
 a submission. It does not attest to PR approvals, open status or CI results.
 
+On this public repository, the **Preview Yard proposal** job builds the
+base revision, imports the PR without running its files, and compares the
+fetched head and checked-out base with the event. Its [job summary](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary)
+shows the Git head, Yard base, candidate ID and counts. That preview starts
+from the public base. Unpublished local work can produce a different
+candidate. The separate bootstrap job tests the GitHub checkout and checks
+any `Yard-Snapshot` trailer against the committed files.
+
 Yard applies the changed entries to its current selection. Unrelated local
 changes survive. A changed path with a different starting entry blocks
 the import. The proposed `candidate` can therefore differ from the PR
