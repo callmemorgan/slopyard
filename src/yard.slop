@@ -26,6 +26,8 @@ fn usage()->Bytes = {
   buf_append(dst,"yard retry STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--check PROGRAM]...\n")
+  buf_append(dst,"yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE\n")
+  buf_append(dst,"yard undo STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE\n")
   buf_append(dst,"yard clean STORE RUNS ATTEMPT [--discard]\n")
   buf_append(dst,"yard seed STORE RUNS SNAPSHOT\n")
   buf_append(dst,"yard current STORE RUNS\n")

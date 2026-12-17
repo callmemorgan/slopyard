@@ -53,6 +53,7 @@ check-snapshots: all check-stores
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
 	$(PYTHON) tests/handoff.py
+	$(PYTHON) tests/composition.py
 
 check-agents: all
 	$(PYTHON) tests/attempts.py

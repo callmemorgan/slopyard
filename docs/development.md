@@ -73,6 +73,16 @@ For diagnostics, restore that ID into a new directory and run `make check`
 there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
 to repeat the original checks on the frozen bytes.
 
+## Recover a stale result
+
+If two tasks started together and one has been adopted, the other still
+has its original decision ID. Run `./dev replay NEW PREVIOUS` to try the
+second result on the adopted tree. Use `./dev undo NEW PREVIOUS` to try
+removing a previously adopted result instead. Inspect the new verdict
+before choosing it with `./dev adopt NEW`. Both operations work after
+workspace cleanup. Neither changes the selected source by itself.
+See [composition rules and limitations](composition.md).
+
 ## Publish separately
 
 The public checkout can lag the local decisions. `./dev patch` writes a

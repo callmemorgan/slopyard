@@ -56,6 +56,10 @@ pub fn render(state:State)->Bytes = {
   quote(dst,p.base)
   buf_append(dst,",\"from\":")
   optional(dst,p.parent)
+  if p.derived!="" {
+    buf_append(dst,",\"derivation\":")
+    quote(dst,p.derived)
+  }
   buf_append(dst,",\"resumed_from\":")
   optional(dst,p.origin)
   buf_append(dst,",\"workspace\":")

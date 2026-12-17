@@ -5,7 +5,7 @@ use receipt.{valid_alias,valid_operation}
 use projection.{valid_path}
 use host.{invoke}
 
-pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,fixed:Bool,
+pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,derived:Bytes,fixed:Bool,
                  allowed:WordMap,checks:WordMap,pins:Strings}
 pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap}
 pub type State = {plan:Plan,checkpoint:Bytes,recovery_note:Bytes,answer:Answer,status:Bytes,
@@ -71,12 +71,12 @@ fn paths(dst:Buffer,tag:Bytes,items:WordMap)->Unit = {
 }
 
 fn spec(dst:Buffer,p:Plan)->Unit = {
-  field(dst,"yard-attempt-v1")
+  field(dst,if p.derived=="" then "yard-attempt-v1" else "yard-derived-v1")
   field(dst,p.key)
   field(dst,p.job)
   field(dst,p.base)
   field(dst,p.parent)
-  field(dst,if p.fixed then "fixed" else "select")
+  field(dst,if p.derived!="" then p.derived else if p.fixed then "fixed" else "select")
 }
 
 fn request(dst:Buffer,a:Answer)->Unit = {
@@ -124,7 +124,7 @@ fn checksum(data:Bytes)->Result[Bytes,Bytes] = {
 
 pub fn same_plan(a b:Plan)->Bool = {
   if a.key!=b.key || a.job!=b.job || a.base!=b.base || a.parent!=b.parent ||
-     a.origin!=b.origin || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
+     a.origin!=b.origin || a.derived!=b.derived || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
      map_len(a.checks)!=map_len(b.checks) { return false }
   // Check order is meaningful, declaration order of outputs is not.
   for i in 0..map_len(a.checks) {
@@ -163,9 +163,17 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     parts.push(data[first..end])
     first=end+1
   }
-  if parts.len<13 || parts[0]!="yard-attempt-v1" || parts[1]!=key ||
+  if parts.len<13 { return Err("truncated attempt header") }
+  let derived=parts[0]=="yard-derived-v1"
+  if derived then {
+    if (parts[5]!="replay" && parts[5]!="undo") || parts[4]=="" || parts[4]==key ||
+       parts[6]!="" || parts[9]!="" || parts[11]!="ready" { return Err("invalid derived attempt") }
+  } else if parts[0]!="yard-attempt-v1" || (parts[5]!="fixed" && parts[5]!="select") {
+    return Err("invalid attempt header")
+  }
+  if parts[1]!=key ||
      !valid_alias(key) || !valid_operation(parts[2]) || !valid_id(parts[3]) ||
-     (parts[4]!="" && !valid_alias(parts[4])) || (parts[5]!="fixed" && parts[5]!="select") ||
+     (parts[4]!="" && !valid_alias(parts[4])) ||
      (parts[6]!="" && !valid_id(parts[6])) || (parts[8]!="" && !valid_id(parts[8])) ||
      (parts[9]!="" && !valid_id(parts[9])) || (parts[9]!="" && parts[4]=="") {
     return Err("invalid attempt header")
@@ -174,7 +182,8 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
      parts[12].len>4096 || utf8_error(parts[12])!=parts[12].len {
     return Err("invalid note in attempt")
   }
-  let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],parts[5]=="fixed",word_map(),word_map(),strings())
+  let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],if derived then parts[5] else "",
+                parts[5]=="fixed",word_map(),word_map(),strings())
   let answer=Answer(parts[11],parts[12],word_map(),word_map())
   let results=strings()
   let mut i=13

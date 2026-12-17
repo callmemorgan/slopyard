@@ -110,6 +110,33 @@ class Development(unittest.TestCase):
         self.dev("adopt", "old", fail=True)
         self.assertEqual(self.dev("current"), current)
 
+    def test_replay_then_selective_undo(self):
+        for name in ("source", "drop"):
+            self.dev("start", name, name)
+            (self.runs / name / "work" / name).write_text("changed\n")
+            self.dev("finish", name)
+            self.dev("clean", name)
+        self.dev("adopt", "source")
+        self.dev("undo", "orphan", "drop", fail=True)
+        self.dev("adopt", "drop", fail=True)
+        combined = self.dev("replay", "both", "drop")
+        self.assertEqual(combined["status"], "passed")
+        self.dev("adopt", "both")
+        inverse = self.dev("undo", "inverse", "source")
+        self.assertEqual(inverse["candidate"], self.dev("status", "drop")["candidate"])
+        self.assertEqual(self.dev("current")["snapshot"], combined["candidate"])
+        self.dev("adopt", "inverse")
+        self.assertEqual(self.dev("current")["snapshot"], inverse["candidate"])
+
+    def test_undo_catches_an_intervening_change_even_if_the_bytes_return(self):
+        for name, value in (("a", "new"), ("b", "other"), ("c", "new")):
+            self.dev("start", name, "source")
+            (self.runs / name / "work/source").write_text(value)
+            self.dev("finish", name)
+            self.dev("adopt", name)
+        self.dev("undo", "undo-a", "a", fail=True)
+        self.assertEqual(self.dev("current")["attempt"], "c")
+
     def test_empty_directory_prevents_export(self):
         self.dev("start", "add", "empty", "source")
         (self.runs / "add/work/empty").mkdir()

@@ -164,3 +164,62 @@ pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Ve
   verify(store,id)?
   Ok(id)
 }
+
+// Compare exact manifest lines, including mode and path. Absence is the
+// empty byte string. All three cursors only move forward through the tree.
+fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
+  let mut i=start
+  while i<data.len decreases data.len-i {
+    let item=entry(data,i)
+    if compare_bytes(item.path,path)!=0 { return i }
+    i=item.next
+  }
+  i
+}
+
+fn line(data:Bytes,pos:usize,path:Bytes)->Bytes = {
+  let item=entry(data,pos)
+  if item.path==path then data[pos..item.next] else ""
+}
+
+pub type Projection = {id:Bytes,outputs:WordMap,deletions:WordMap}
+
+// Replay the changed subset of the previous answer. Swapping source and
+// result computes the inverse. Neither operation needs the old workspace.
+pub fn transfer(store:Store,source result onto:Bytes,in selected:Vec[Bytes])->Result[Projection,Bytes] = {
+  let before=get(store,"manifest",source)?
+  let after=get(store,"manifest",result)?
+  let base=get(store,"manifest",onto)?
+  let names=sorted(selected)
+  let outputs=word_map()
+  let deletions=word_map()
+  let removed=word_map()
+  let changed=buffer()
+  buf_append(changed,header())
+  let mut a=header().len
+  let mut b=a
+  let mut c=a
+  for i in 0..names.len {
+    let path=encoded(names[i])
+    a=seek(before,a,path)
+    b=seek(after,b,path)
+    c=seek(base,c,path)
+    let original=line(before,a,path)
+    let replacement=line(after,b,path)
+    if original!=replacement {
+      if line(base,c,path)!=original { return Err(join_bytes("overlapping change, path_hex=",path)) }
+      if replacement=="" then {
+        map_put(deletions,names[i],map_len(deletions))
+        map_put(removed,path,1)
+      } else {
+        map_put(outputs,names[i],map_len(outputs))
+        buf_append(changed,replacement)
+      }
+    }
+  }
+  if map_len(outputs)+map_len(deletions)==0 { return Err("attempt has no changes to apply") }
+  let manifest=assemble(base,buf_bytes(changed),removed)?
+  let candidate=install(store,manifest)?
+  verify(store,candidate)?
+  Ok(Projection(candidate,outputs,deletions))
+}

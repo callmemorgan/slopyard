@@ -22,6 +22,7 @@ USAGE = """./dev seed [SNAPSHOT]
 ./dev finish NAME [ready --output PATH ... | partial | interrupted | report | infeasible]
 ./dev status | retry | clean NAME
 ./dev resume | recheck NEW PREVIOUS
+./dev replay | undo NEW PREVIOUS
 ./dev adopt NAME
 ./dev patch [DECISION]                    # binary Git patch on stdout
 ./dev verify-mirror [DECISION]"""
@@ -65,8 +66,7 @@ def git_snapshot(tmp, store):
     return yard("save", store, tree).decode().strip()
 
 
-def history():
-    cursor = []
+def history(*cursor):
     while True:
         lines = yard("history", STORE, RUNS, *cursor).splitlines()
         for line in lines:
@@ -126,14 +126,39 @@ def start(name, *paths):
     return record("start", name, "yard/" + base["id"], base["snapshot"], *flags)
 
 
-def adopt(name):
+def project_task(name):
     state = record("status", name)
-    expected = state["job"].removeprefix("yard/")
     pins = [(str(p), hashlib.sha256(p.read_bytes()).hexdigest()) for p in CHECKS]
     actual = [(c["program"], c["sha256"]) for c in state["checks"]]
     if actual != pins or not state["job"].startswith("yard/"):
         raise SystemExit("dev: expected a Yard task with both current project checks")
-    return record("adopt", name, expected)
+    return state
+
+
+def changed_paths(before, after):
+    diff = yard("diff", STORE, before, after)
+    return {json.loads(line)["path_hex"] for line in diff.splitlines()}
+
+
+def derive(op, name, source):
+    previous = project_task(source)
+    if previous["status"] != "passed":
+        raise SystemExit("dev: expected a passed source")
+    current = record("current")
+    if op == "undo":
+        # Byte equality alone cannot distinguish a later intentional return
+        # to the same value. Check every intervening adoption as well.
+        paths = changed_paths(previous["base"], previous["candidate"])
+        last = current["snapshot"]
+        for decision in history(current["id"]):
+            if decision["snapshot"] != last and paths & changed_paths(decision["snapshot"], last):
+                raise SystemExit("dev: a later adoption touched the same paths")
+            if decision["attempt"] == source:
+                break
+            last = decision["snapshot"]
+        else:
+            raise SystemExit("dev: undo requires an adopted attempt")
+    return record(op, name, source, "yard/" + current["id"], current["snapshot"])
 
 
 def main(op, *args):
@@ -145,7 +170,10 @@ def main(op, *args):
     if op == "start" and args:
         return start(*args)
     if op == "adopt" and len(args) == 1:
-        return adopt(*args)
+        expected = project_task(args[0])["job"].removeprefix("yard/")
+        return record("adopt", args[0], expected)
+    if op in ("replay", "undo") and len(args) == 2:
+        return derive(op, *args)
     if op == "finish" and len(args) == 1:
         return record("finish", args[0], "ready")
     if op == "history":
@@ -167,5 +195,5 @@ if __name__ == "__main__":
         raise SystemExit(f"dev: {error}") from error
     if reply is not None:
         print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
-        if sys.argv[1] in ("finish", "retry", "recheck") and reply.get("status") in ("failed", "unverified"):
+        if sys.argv[1] in ("finish", "retry", "recheck", "replay", "undo") and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)

@@ -7,13 +7,15 @@ use receipt.{valid_alias,valid_operation}
 use store.{Store,local,verify}
 use files.{restore}
 use workspace.{save}
-use projection.{project}
+use projection.{project,transfer}
 use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,
              outcome,same_answer,same_plan,add_path,fits}
 use attempt_json.{render,read_answer}
 use json.{read_json}
 
-pub fn runner_op(op:Bytes)->Bool = op=="start" || op=="checkpoint" ||
+fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
+
+pub fn runner_op(op:Bytes)->Bool = derived(op) || op=="start" || op=="checkpoint" ||
   op=="resume" || op=="recheck" || op=="retry" || op=="abandon" || op=="finish" || op=="status" || op=="clean"
 
 pub fn run()->Result[Bytes,Bytes] = {
@@ -21,7 +23,7 @@ pub fn run()->Result[Bytes,Bytes] = {
     return Err("expected STORE RUNS ATTEMPT and an alphanumeric attempt name")
   }
   let op=arg(0)
-  if (op=="start" && (argc()<6 || argc()%2!=0)) ||
+  if (derived(op) && argc()!=7) || (op=="start" && (argc()<6 || argc()%2!=0)) ||
      (op=="resume" && argc()!=5) || (op=="recheck" && (argc()<5 || argc()%2!=1)) ||
      (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
      (op=="checkpoint" && argc()!=4 && argc()!=6) ||
@@ -80,7 +82,7 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
     } else { return Err("expected --check, --allow or --fixed") }
     i=i+2
   }
-  Ok(Plan(key,job,base,"","",fixed,allowed,checks,pins))
+  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins))
 }
 
 fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
@@ -90,7 +92,7 @@ fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
   let source=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
   if source.checkpoint=="" || source.status=="preparing" { return Err("no completed checkpoint") }
   let p=source.plan
-  let next=Plan(key,p.job,p.base,previous,source.checkpoint,p.fixed,p.allowed,p.checks,p.pins)
+  let next=Plan(key,p.job,p.base,previous,source.checkpoint,"",p.fixed,p.allowed,p.checks,p.pins)
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -225,8 +227,33 @@ fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
     i=i+2
   }
   if map_len(programs)==0 { return Err("recheck requires a verifier") }
-  let next=Plan(key,p.job,p.base,previous,"",p.fixed,p.allowed,programs,pins)
+  let next=Plan(key,p.job,p.base,previous,"","",p.fixed,p.allowed,programs,pins)
   let frozen=State(next,"","",prior.answer,"checking",prior.candidate,strings())
+  persist(frozen)?
+  checks(loc,frozen)
+}
+
+// Build a new attempt entirely from stored bytes. Reuse the source's
+// checker pins and grant, but carry over none of its verdicts.
+fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
+  let previous=arg(5)
+  let job=arg(6)
+  let base=arg(7)
+  if !valid_alias(previous) || key==previous || !valid_operation(job) || !valid_id(base) {
+    return Err("expected a prior attempt, job and base snapshot")
+  }
+  let prior=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
+  if prior.status!="passed" { return Err("expected a passed attempt") }
+  let p=prior.plan
+  let mut names=paths(prior.answer.outputs)
+  for i in 0..map_len(prior.answer.deletions) { names.push(map_key(prior.answer.deletions,i)) }
+  let original=if op=="undo" then prior.candidate else p.base
+  let replacement=if op=="undo" then p.base else prior.candidate
+  let change=transfer(loc.store,original,replacement,base,names)?
+  let next=Plan(key,job,base,previous,"",op,false,p.allowed,p.checks,p.pins)
+  let a=Answer("ready","",change.outputs,change.deletions)
+  selected(next,a)?
+  let frozen=State(next,"","",a,"checking",change.id,strings())
   persist(frozen)?
   checks(loc,frozen)
 }
@@ -252,8 +279,9 @@ fn abandon(state:State)->Result[State,Bytes] = {
 
 fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
   let record=invoke("yard-run","read","","","","")?
-  if op=="recheck" {
+  if op=="recheck" || derived(op) {
     if record!="" { return Err("attempt exists, use retry or a new key") }
+    if derived(op) { return derive(loc,key,op) }
     return recheck(loc,key)
   }
   if op=="start" || op=="resume" {
