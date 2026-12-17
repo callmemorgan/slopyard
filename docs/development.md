@@ -1,0 +1,105 @@
+# Developing Yard with Yard
+
+Use the checkout as the runner. Work in the directory it gives you. The
+next task can start from an adopted result before anything goes to GitHub.
+
+## First task
+
+[Build Yard and its toolchain](../README.md#build) once. Run these commands
+from the checkout root with an existing trusted Slop build. The optional
+`dev` script uses Python 3.10+ for project conventions and the Git boundary.
+The Yard engine handles storage, attempts, verification and adoption.
+
+```sh
+./dev seed
+./dev start clarify README.md
+```
+
+Seed imports the **committed files at Git HEAD** once, excluding local edits,
+untracked files, ignored notes and build products. It reads Git blobs directly.
+It refuses submodules. If you already have the source in `.yard`, use
+`./dev seed SNAPSHOT` instead. On a runner that is already in use, skip seed.
+
+Edit `.yard-runs/clarify/work/README.md`. To build locally in that workspace
+without downloading Slop again, run the following from the checkout root.
+
+```sh
+make -C .yard-runs/clarify/work SLOP_DIR="$(pwd -P)/.toolchain/sloplang" all
+./dev checkpoint clarify --note 'Draft ready for a second look'
+./dev finish clarify ready --note 'Clarify how to start a task'
+./dev status clarify
+```
+
+A checkpoint captures the entire quiet workspace, including scratch and
+build products. Keep secrets out. Finish selects just the named file.
+For a variable set of outputs or a deletion, grant individual paths and
+choose among them at finish time.
+
+```sh
+./dev start replace --allow old.txt --allow new.txt
+# Prepare new.txt in .yard-runs/replace/work, assuming old.txt exists in the base.
+./dev finish replace ready --output new.txt --delete old.txt
+```
+
+Use a new name for each attempt. Resume a checkpoint with
+`./dev resume NEW PREVIOUS`. See the [runner contract](milestone-2.md)
+for interrupted, partial and report-only outcomes. Use `./dev clean NAME`
+only after stopping the worker and saving anything needed from its scratch.
+
+## Decide what to use
+
+Each submitted candidate gets two clean restores. The runner pins the
+checkout's [snapshot checks](../tests/check-snapshots) and
+[agent checks](../tests/check-agents) at assignment. Together they run
+`make check`. Each group has a separate 30-second verifier deadline.
+Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
+trust the candidate's Makefile and tests, the host and the external compiler.
+They are unsuitable for untrusted submissions.
+
+Inspect the result, then select it explicitly.
+
+```sh
+./dev adopt clarify
+./dev current
+./dev history
+./dev start follow-up src/yard.slop
+```
+
+The job records the starting decision ID. The helper checks the verifier
+pins at adoption and supplies that exact ID to [Yard](adoption.md). If a
+different result won, the old attempt stays available. A failing or
+unverified submission exits nonzero and keeps its JSON status and candidate.
+For diagnostics, restore that ID into a new directory and run `make check`
+there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
+to repeat the original checks on the frozen bytes.
+
+## Publish separately
+
+The public checkout can lag the local decisions. `./dev patch` writes a
+binary-capable patch to stdout. It checks that the committed Git tree matches
+an earlier adopted source or the seed, that the working tree and index have
+no tracked edits, and that applying the patch to a disposable tree reproduces
+the exact selected Yard snapshot. An empty directory that would disappear
+blocks the export. A matching Git tree gives no information about its author
+or commit ancestry.
+
+```sh
+mkdir -p build
+./dev patch > build/yard.patch
+git apply --stat build/yard.patch
+# After review, if the patch is nonempty
+git apply --index build/yard.patch
+git diff --cached --check
+```
+
+Commit through the normal public workflow. Run `./dev verify-mirror` to
+compare the committed Git tree with the selected snapshot before pushing.
+Both commands take an optional decision ID for publishing a series one
+step at a time. An already matching tree produces an empty patch.
+The helper never commits or pushes. Review the actual content for private
+data. Scoped outputs cannot catch a credential copied into a selected file.
+
+Run `make check-dev` for the disposable mirror tests. Rebuild the runner
+after updating the checkout. Keep the local store and runner directory
+backed up together. GitHub gets the published source only. It cannot restore
+local checkpoints, decisions or verifier evidence.

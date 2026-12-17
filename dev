@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Develop Yard with Yard. Only seed, patch and verify-mirror need Git."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+STORE = ROOT / ".yard"
+RUNS = ROOT / ".yard-runs"
+CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
+
+USAGE = """./dev seed [SNAPSHOT]
+./dev current | history [DECISION]
+./dev start NAME PATH...                  # fixed outputs
+./dev start NAME --allow PATH [--allow PATH ...]
+./dev checkpoint NAME [--note TEXT]
+./dev finish NAME [ready --output PATH ... | partial | interrupted | report | infeasible]
+./dev status | retry | clean NAME
+./dev resume | recheck NEW PREVIOUS
+./dev adopt NAME
+./dev patch [DECISION]                    # binary Git patch on stdout
+./dev verify-mirror [DECISION]"""
+
+
+def run(*args, cwd=ROOT, data=None, ok=(0,)):
+    result = subprocess.run(args, check=False, cwd=cwd, stdout=subprocess.PIPE, input=data)
+    if result.returncode not in ok:
+        raise SystemExit(f"dev: {args[0]} {args[1]} failed")
+    return result.stdout
+
+
+def yard(op, *args):
+    return run(ROOT / "yard", op, *args)
+
+
+def record(op, *args):
+    return json.loads(yard(op, STORE, RUNS, *args))
+
+
+def git_snapshot(tmp, store):
+    """Read this project's committed blobs literally. Never walk the checkout."""
+    if not (ROOT / ".git").exists():
+        raise SystemExit("dev: expected the mirror checkout at the root")
+    tree = tmp / "a"
+    tree.mkdir()
+    data = run("git", "ls-tree", "-rz", "--full-tree", "HEAD")
+    for entry in data.split(b"\0")[:-1]:
+        header, name = entry.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755", b"120000"):
+            raise SystemExit(f"dev: unsupported Git entry {name!r}")
+        target = tree / os.fsdecode(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = run("git", "cat-file", "blob", oid)
+        if mode == b"120000":
+            target.symlink_to(os.fsdecode(content))
+        else:
+            target.write_bytes(content)
+            target.chmod(0o755 if mode == b"100755" else 0o644)
+    return yard("save", store, tree).decode().strip()
+
+
+def history():
+    cursor = []
+    while True:
+        lines = yard("history", STORE, RUNS, *cursor).splitlines()
+        for line in lines:
+            decision = json.loads(line)
+            yield decision
+        if not decision["previous"]:
+            return
+        cursor = [decision["previous"]]
+
+
+def mirror(op, target=None):
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        base = git_snapshot(tmp, STORE if op == "seed" else tmp / "store")
+        if op == "seed":
+            return record("seed", base)
+        choices = history()
+        selected = next((d for d in choices if target is None or d["id"] == target), None)
+        if not selected:
+            raise SystemExit("dev: decision outside this runner's history")
+        wanted = selected["snapshot"]
+        yard("verify", STORE, wanted)
+        if base == wanted:
+            return selected if op == "verify-mirror" else None
+        if op == "verify-mirror":
+            raise SystemExit(f"dev: Git HEAD is {base}, expected {wanted}")
+        if not any(d["snapshot"] == base for d in choices):
+            raise SystemExit("dev: Git HEAD is not a predecessor of this decision")
+        yard("restore", STORE, wanted, tmp / "b")
+        patch = run("git", "diff", "--no-index", "--binary", "--no-prefix",
+                    "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+                    "--", "a", "b", cwd=tmp, ok=(0, 1))
+        # Refuse a lossy projection (e.g. an empty directory) before emitting
+        # any patch. Neither dry run modifies the real index or checkout.
+        if patch:
+            run("git", "apply", "--binary", "-", data=patch, cwd=tmp / "a")
+        if yard("save", tmp / "store", tmp / "a").decode().strip() != wanted:
+            raise SystemExit("dev: Git patch cannot represent this exact snapshot")
+        run("git", "diff", "--quiet", "HEAD", "--")
+        run("git", "diff", "--cached", "--quiet", "HEAD", "--")
+        run("git", "apply", "--check", "--index", "-", data=patch)
+        sys.stdout.buffer.write(patch)
+
+
+def start(name, *paths):
+    if not paths:
+        raise SystemExit(USAGE)
+    if paths[0] == "--allow":
+        if len(paths) % 2 or any(flag != "--allow" for flag in paths[::2]):
+            raise SystemExit(USAGE)
+        flags = list(paths)
+    else:
+        flags = [arg for path in paths for arg in ("--fixed", path)]
+    base = record("current")
+    for program in CHECKS:
+        flags.extend(["--check", program])
+    return record("start", name, "yard/" + base["id"], base["snapshot"], *flags)
+
+
+def adopt(name):
+    state = record("status", name)
+    expected = state["job"].removeprefix("yard/")
+    pins = [(str(p), hashlib.sha256(p.read_bytes()).hexdigest()) for p in CHECKS]
+    actual = [(c["program"], c["sha256"]) for c in state["checks"]]
+    if actual != pins or not state["job"].startswith("yard/"):
+        raise SystemExit("dev: expected a Yard task with both current project checks")
+    return record("adopt", name, expected)
+
+
+def main(op, *args):
+    os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
+    if op == "seed" and len(args) == 1:
+        return record("seed", args[0])
+    if op in ("seed", "patch", "verify-mirror") and len(args) <= 1:
+        return mirror(op, *args)
+    if op == "start" and args:
+        return start(*args)
+    if op == "adopt" and len(args) == 1:
+        return adopt(*args)
+    if op == "finish" and len(args) == 1:
+        return record("finish", args[0], "ready")
+    if op == "history":
+        sys.stdout.buffer.write(yard(op, STORE, RUNS, *args))
+        return
+    if op in ("status", "current", "checkpoint", "finish", "resume", "retry",
+              "abandon", "clean") or (op == "recheck" and len(args) == 2):
+        return record(op, *args)
+    raise SystemExit(USAGE)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1 or sys.argv[1] in ("help", "--help"):
+        print(USAGE)
+        sys.exit()
+    try:
+        reply = main(*sys.argv[1:])
+    except OSError as error:
+        raise SystemExit(f"dev: {error}") from error
+    if reply is not None:
+        print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
+        if sys.argv[1] in ("finish", "retry", "recheck") and reply.get("status") in ("failed", "unverified"):
+            sys.exit(1)
