@@ -4,6 +4,7 @@ use workspace.{save}
 use history.{diff,valid_id}
 use handoff.{capture,resolve}
 use runner.{run,locked,runner_op}
+use adoption.{decision_op,decide,decide_locked}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -26,6 +27,10 @@ fn usage()->Bytes = {
   buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--check PROGRAM]...\n")
   buf_append(dst,"yard clean STORE RUNS ATTEMPT [--discard]\n")
+  buf_append(dst,"yard seed STORE RUNS SNAPSHOT\n")
+  buf_append(dst,"yard current STORE RUNS\n")
+  buf_append(dst,"yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION\n")
+  buf_append(dst,"yard history STORE RUNS [DECISION]\n")
   buf_take_bytes(dst)
 }
 
@@ -33,6 +38,8 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()==1 && arg(0)=="--help" { return Ok(usage()) }
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
+  if decision_op(op) { return decide() }
+  if op=="__adoption" { return decide_locked() }
   if runner_op(op) { return run() }
   if op=="__attempt" { return locked() }
   let store=local(arg(1))

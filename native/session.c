@@ -78,8 +78,13 @@ static void owned(int dir, const char *marker, bool create)
 static void lock_and_exec(int argc, char **argv)
 {
     const char *key = argv[4], *op = argv[5];
-    validate_key(key);
-    bool create = !strcmp(op, "start") || !strcmp(op, "resume") || !strcmp(op, "recheck");
+    /* The decision lock uses the same atomic state installation as an
+     * attempt, in a directory that cannot be named by an attempt key. */
+    bool decision = !strcmp(key, ".adoptions");
+    if (!decision)
+        validate_key(key);
+    bool create = decision ? !strcmp(op, "seed") :
+        !strcmp(op, "start") || !strcmp(op, "resume") || !strcmp(op, "recheck");
     int store = directory(AT_FDCWD, argv[2]);
     close(directory(store, "blobs"));
     close(directory(store, "snapshots"));
@@ -112,7 +117,7 @@ static void lock_and_exec(int argc, char **argv)
     if (!args)
         err(1, "allocate command");
     args[0] = command;
-    args[1] = "__attempt";
+    args[1] = decision ? "__adoption" : "__attempt";
     args[2] = argv[5];
     args[3] = realpath(argv[2], NULL);
     args[4] = realpath(argv[3], NULL);

@@ -1,0 +1,162 @@
+// A runner chooses the source of its next task. It keeps its decision chain
+// private, alongside its attempts. The shared snapshot store stays unchanged.
+use std.process.{capture}
+use host.{helper,response,invoke}
+use store.{Store,local,verify,put_blob,get}
+use files.{prepare}
+use attempt.{passed}
+use history.{valid_id}
+use receipt.{valid_alias}
+
+pub fn decision_op(op:Bytes)->Bool =
+  op=="seed" || op=="current" || op=="adopt" || op=="history"
+
+pub fn decide()->Result[Bytes,Bytes] = {
+  let op=arg(0)
+  if argc()<3 || arg(2)=="" ||
+     (op=="current" && argc()!=3) ||
+     (op=="history" && (argc()!=3 && (argc()!=4 || !valid_id(arg(3))))) ||
+     (op=="seed" && (argc()!=4 || !valid_id(arg(3)))) ||
+     (op=="adopt" && (argc()!=5 || !valid_alias(arg(3)) || !valid_id(arg(4)))) {
+    return Err("invalid decision arguments, see yard --help")
+  }
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-run")?)
+  args.push("lock")
+  args.push(arg(1))
+  args.push(arg(2))
+  args.push(".adoptions")
+  args.push(op)
+  for i in 3..argc() { args.push(arg(i)) }
+  response(capture(args,""),op)
+}
+
+type Decision = {snapshot:Bytes,previous:Bytes,attempt:Bytes,evidence:Bytes}
+
+fn encode(d:Decision)->Bytes = {
+  let output=buffer()
+  buf_append(output,"yard-adoption-v1\n")
+  buf_append(output,d.snapshot)
+  buf_push(output,10)
+  buf_append(output,d.previous)
+  buf_push(output,10)
+  buf_append(output,d.attempt)
+  buf_push(output,10)
+  buf_append(output,d.evidence)
+  buf_push(output,10)
+  buf_take_bytes(output)
+}
+
+fn decision(log:Store,id:Bytes)->Result[Decision,Bytes] = {
+  let raw=get(log,"blob",id)?
+  let mut fields=Vec[Bytes]()
+  let mut pos=0
+  for i in 0..5 {
+    let end=find_byte(raw,pos,10)
+    if end==raw.len { return Err("truncated decision") }
+    fields.push(raw[pos..end])
+    pos=end+1
+  }
+  let initial=fields[2]==""
+  if fields[0]!="yard-adoption-v1" || !valid_id(fields[1]) || pos!=raw.len ||
+     (initial && (fields[3]!="" || fields[4]!="")) ||
+     (!initial && (!valid_id(fields[2]) || !valid_alias(fields[3]) || !valid_id(fields[4]))) {
+    return Err("invalid decision")
+  }
+  Ok(Decision(fields[1],fields[2],fields[3],fields[4]))
+}
+
+// These fields are all validated ASCII tokens or hex digests.
+fn token(dst:Buffer,value:Bytes)->Unit = {
+  if value=="" then buf_append(dst,"null")
+  else {
+    buf_push(dst,34)
+    buf_append(dst,value)
+    buf_push(dst,34)
+  }
+}
+
+fn render(id:Bytes,d:Decision)->Bytes = {
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"adoption.v1\",\"id\":")
+  token(dst,id)
+  buf_append(dst,",\"previous\":")
+  token(dst,d.previous)
+  buf_append(dst,",\"snapshot\":")
+  token(dst,d.snapshot)
+  buf_append(dst,",\"attempt\":")
+  token(dst,d.attempt)
+  buf_append(dst,",\"evidence\":")
+  token(dst,d.evidence)
+  buf_append(dst,"}\n")
+  buf_take_bytes(dst)
+}
+
+// Installing a private object can leave an orphan. The decision takes
+// effect only when the small state file is replaced under the runner lock.
+fn install(log:Store,d:Decision)->Result[Bytes,Bytes] = {
+  let id=put_blob(log,encode(d))?
+  let reply=invoke("yard-run","write","","","",join_bytes(id,"\n"))?
+  if reply!="" { return Err("unexpected decision response") }
+  Ok(render(id,d))
+}
+
+fn check(log:Store,runs:Bytes,d:Decision)->Result[Unit,Bytes] = {
+  if d.previous=="" { return Ok() }
+  let proof=passed(runs,d.attempt)?
+  let before=decision(log,d.previous)?
+  if proof.digest!=d.evidence || proof.candidate!=d.snapshot || proof.base!=before.snapshot {
+    return Err("decision does not match its evidence")
+  }
+  Ok()
+}
+
+fn page(log:Store,runs start:Bytes)->Result[Bytes,Bytes] = {
+  let records=buffer()
+  let mut cursor=start
+  for i in 0..32 {
+    let d=decision(log,cursor)?
+    check(log,runs,d)?
+    buf_append(records,render(cursor,d))
+    cursor=d.previous
+    if cursor=="" { return Ok(buf_take_bytes(records)) }
+  }
+  Ok(buf_take_bytes(records))
+}
+
+pub fn decide_locked()->Result[Bytes,Bytes] = {
+  if argc()<5 || arg(4)!=".adoptions" || !decision_op(arg(1)) {
+    return Err("invalid decision request")
+  }
+  let op=arg(1)
+  let store=local(arg(2))
+  let runs=arg(3)
+  let log=local(join_bytes(runs,"/.adoptions"))
+  let state=invoke("yard-run","read","","","","")?
+  if state=="" {
+    if op!="seed" { return Err("no local decision, use seed first") }
+    verify(store,arg(5))?
+    prepare(log,store.path)?
+    return install(log,Decision(arg(5),"","",""))
+  }
+  if state.len!=65 || state[64]!=10 || !valid_id(state[0..64]) {
+    return Err("invalid decision pointer")
+  }
+  let id=state[0..64]
+  if op=="history" { return page(log,runs,if argc()==6 then arg(5) else id) }
+  let current=decision(log,id)?
+  check(log,runs,current)?
+  verify(store,current.snapshot)?
+  if op=="seed" && (current.previous!="" || current.snapshot!=arg(5)) {
+    return Err("runner already seeded")
+  }
+  if op!="adopt" { return Ok(render(id,current)) }
+  let key=arg(5)
+  let expected=arg(6)
+  if current.previous==expected && current.attempt==key { return Ok(render(id,current)) }
+  if id!=expected { return Err("stale decision, inspect current before adopting") }
+  let proof=passed(runs,key)?
+  if proof.base!=current.snapshot { return Err("attempt started from a different snapshot") }
+  verify(store,proof.candidate)?
+  install(log,Decision(proof.candidate,id,key,proof.digest))
+}

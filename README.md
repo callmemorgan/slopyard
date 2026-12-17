@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Local adoption](docs/adoption.md) lets a runner select a passing result as the next starting point. A second worker cannot silently replace that choice.
 - [Milestone 2](docs/milestone-2.md) implements isolated workspaces, recoverable attempts, scoped results and independent checks. A passing candidate still needs a separate decision before anyone adopts it.
 - [Milestone 1.5](docs/milestone-1.5.md) implements local handoffs and explicit policy checks. The v1 snapshot format and the original six commands keep their existing output.
 - [Git endpoints and migration](docs/git-endpoints.md) explains what a Git client could see, what migration could preserve and how overlapping projects could accept changes.
@@ -78,6 +79,10 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard restore STORE ID DEST` | Restored snapshot ID |
 | `yard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]` | One JSON capture receipt |
 | `yard resolve STORE ALIAS OPERATION [PRIOR_ID]` | Snapshot ID after checking the receipt on stdin and verifying the stored bytes |
+| `yard seed STORE RUNS SNAPSHOT` | Initial local decision |
+| `yard current STORE RUNS` | Current decision with its verified snapshot ID |
+| `yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION` | Decision selecting the passed candidate, conditional on the previous decision ID |
+| `yard history STORE RUNS [DECISION]` | Up to 32 decisions, newest first, one JSON object per line |
 
 Diff records use `path_hex` for arbitrary POSIX filename bytes. For example, `76616c7565` means `value`. Each side is either `null` for an absent entry or an object with `kind` and `id`. A directory's ID is `null`. A rename appears as a removal and an addition. Errors return a nonzero exit status with diagnostics on stderr.
 

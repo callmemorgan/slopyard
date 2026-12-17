@@ -223,3 +223,15 @@ pub fn load(record key:Bytes)->Result[State,Bytes] = {
   if checksum(data)?!=record[0..65] { return Err("attempt record checksum mismatch") }
   parse(data,key)
 }
+
+// A terminal record is immutable. Read the whole record once and bind the
+// selection to its verified digest, including the original checker pins.
+pub type Evidence = {base:Bytes,candidate:Bytes,digest:Bytes}
+
+pub fn passed(runs key:Bytes)->Result[Evidence,Bytes] = {
+  if !valid_alias(key) { return Err("invalid attempt name") }
+  let record=invoke("yard-run","read",runs,key,"","")?
+  let state=load(record,key)?
+  if state.status!="passed" { return Err("adoption requires a passed attempt") }
+  Ok(Evidence(state.plan.base,state.candidate,record[0..64]))
+}

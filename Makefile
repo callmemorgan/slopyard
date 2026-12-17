@@ -10,7 +10,7 @@ CRYPTO_LIBDIR ?= $(shell $(PKG_CONFIG) --variable=libdir libcrypto)
 CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
-.PHONY: all toolchain check check-stores check-v1 check-git bootstrap clean FORCE
+.PHONY: all toolchain check check-snapshots check-agents check-stores check-v1 check-git bootstrap clean FORCE
 all: yard yard-io yard-recover yard-run
 
 # Network access is restricted to this explicit opt-in step.
@@ -46,12 +46,18 @@ yard-recover: native/recover.c
 yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.h
 	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o $@
 
-check: all check-stores
+check: check-snapshots check-agents
+
+# Each group can run independently in a fresh Yard verifier directory.
+check-snapshots: all check-stores
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
 	$(PYTHON) tests/handoff.py
+
+check-agents: all
 	$(PYTHON) tests/attempts.py
 	$(PYTHON) tests/runner.py
+	$(PYTHON) tests/adoption.py
 	PYTHON="$(PYTHON)" bash tests/slop-attempts.sh "$(SLOP_DIR)"
 
 # Exercise the same Slop capture code with two implementations of store.
