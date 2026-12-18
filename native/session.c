@@ -233,6 +233,19 @@ int yard_session(int argc, char **argv)
 {
     if (argc >= 6 && !strcmp(argv[1], "lock"))
         lock_and_exec(argc, argv);
+    /* Read the decision pointer without claiming a new runner, acquiring
+     * a writer lock or walking a workspace. Inspection requires quiet roots. */
+    if (argc == 4 && !strcmp(argv[1], "inspect")) {
+        close(directory(AT_FDCWD, argv[2]));
+        int runs = separate_directory(argv[3], argv[2], false);
+        owned(runs, RUN_MARK, false);
+        int log = directory(runs, ".adoptions");
+        owned(log, JOB_MARK, false);
+        read_state(log);
+        close(log);
+        close(runs);
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "read")) {
         validate_key(argv[3]);
         int runs = directory(AT_FDCWD, argv[2]);

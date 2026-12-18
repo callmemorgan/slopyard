@@ -20,6 +20,11 @@ untracked files, ignored notes and build products. It reads Git blobs directly.
 It refuses submodules. If you already have the source in `.yard`, use
 `./dev seed SNAPSHOT` instead. On a runner that is already in use, skip seed.
 
+On a stopped runner, `./dev inspect` verifies the source, attempts, checkpoints
+and decisions. A fresh seed includes only the project. Follow the
+[compiler recovery instructions](inspection.md#the-yard-project) to include
+the source of Slop in this store.
+
 Edit `.yard-runs/clarify/work/README.md`. To build locally in that workspace
 without downloading Slop again, run the following from the checkout root.
 
@@ -50,8 +55,9 @@ only after stopping the worker and saving anything needed from its scratch.
 
 Each submitted candidate gets two clean restores. The runner pins the
 checkout's [snapshot checks](../tests/check-snapshots) and
-[agent checks](../tests/check-agents) at assignment. Together they run
-`make check`. Each group has a separate 30-second verifier deadline.
+[agent checks](../tests/check-agents) at assignment. Each group has a separate
+30-second verifier deadline. `make check` also runs the longer
+[loss drill](../tests/inspect_loss.py) outside those deadlines.
 Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.
 They are unsuitable for untrusted submissions.
@@ -72,6 +78,10 @@ unverified submission exits nonzero and keeps its JSON status and candidate.
 For diagnostics, restore that ID into a new directory and run `make check`
 there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
 to repeat the original checks on the frozen bytes.
+
+If verification stops partway through, `./dev retry NAME` or a matching
+`./dev finish` starts the entire suite again on the frozen candidate.
+Partial results remain visible until a retry. A terminal result stays fixed.
 
 ## Recover a stale result
 

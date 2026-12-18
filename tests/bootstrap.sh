@@ -128,6 +128,7 @@ compare_trees slop "$pristine_slop" "$restored_slop"
 compare_trees yard "$pristine_yard" "$restored_yard"
 
 runs=$tmp/attempts
+"$project/yard" seed "$store" "$runs" "$yard_id" > /dev/null
 "$project/yard" start "$store" "$runs" original bootstrap "$yard_id" \
     --fixed answer.txt --check "$tmp/check-result" > /dev/null
 printf 'checkpoint' > "$runs/original/work/answer.txt"
@@ -135,6 +136,7 @@ printf 'private draft\n' > "$runs/original/work/scratch.txt"
 "$project/yard" checkpoint "$store" "$runs" original --note 'append resumed' > /dev/null
 "$project/yard" finish "$store" "$runs" original interrupted > /dev/null
 "$project/yard" clean "$store" "$runs" original > /dev/null
+"$project/yard" inspect "$store" "$runs" --require "$slop_id" > "$tmp/before.json"
 
 make -C "$restored_slop" check
 make -C "$restored_yard" SLOP_DIR="$restored_slop" all
@@ -151,6 +153,7 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 "$rebuilt_yard" resolve "$store" bootstrap yard "$yard_id" < "$tmp/yard.json"
 
 # The rebuilt runner must recover the pending work and its original checker.
+"$rebuilt_yard" inspect "$store" "$runs" --require "$slop_id" | cmp - "$tmp/before.json"
 "$rebuilt_yard" resume "$store" "$runs" replacement original > /dev/null
 test -f "$runs/replacement/work/scratch.txt"
 printf ' resumed\n' >> "$runs/replacement/work/answer.txt"
@@ -168,6 +171,9 @@ candidate=$(save_snapshot "$project/yard" "$tmp/expected")
    $result == *"\"candidate\":\"$candidate\""* ]] || fail "incorrect replacement result"
 "$project/yard-recover" restore "$store" "$candidate" "$tmp/completed"
 compare_trees completed "$tmp/expected" "$tmp/completed"
+"$rebuilt_yard" inspect "$store" "$runs" --require "$slop_id" --require "$candidate" > "$tmp/after.json"
+"$project/yard" inspect "$store" "$runs" --require "$candidate" --require "$slop_id" | cmp - "$tmp/after.json"
+printf 'Cross-build inspection passed.\n'
 printf 'Cross-build attempt recovery passed.\n'
 printf 'Live runner replacement passed.\n'
 

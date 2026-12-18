@@ -387,7 +387,10 @@ out:
     }
     if (parent >= 0)
         close(parent);
-    if (!ok)
+    if (!ok && !dest && done < count)
+        fprintf(stderr, "yard-recover: %s %s\n", failure == 3 ? "missing blob" : error,
+                entries[done].id);
+    else if (!ok)
         fprintf(stderr, "yard-recover: %s\n", failure == 3 ? "missing blob" : error);
     return ok;
 }

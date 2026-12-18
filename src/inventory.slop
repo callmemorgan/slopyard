@@ -1,0 +1,157 @@
+// Physical layout is checked separately from the logical generation.
+// Inspect stopped stores only. Never descend into worker or verifier trees.
+use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot}
+use history.{valid_id,header,entry}
+use receipt.{valid_alias}
+use store.{Store,local,get}
+use host.{invoke}
+
+pub type Layout = {keys:WordMap,has_checkpoints:Bool}
+pub type Objects = {store:Store,manifests:WordMap,blobs:WordMap}
+pub type Contents = {snapshots:WordMap,blobs:WordMap,bytes:usize,loose:usize,unreferenced:usize}
+
+pub type Record = {key:Bytes,raw:Bytes,digest:Bytes,base:Bytes,status:Bytes,
+                   parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes}
+
+pub type Inventory = {
+  generation:Bytes,head:Bytes,selected:Bytes,decisions:usize,
+  ambiguous:WordMap,source:Contents,checkpoints:Contents,pins:WordMap
+}
+
+fn children(dir:Bytes)->Result[PathTree,Bytes] = {
+  let mut opts=tree_options()
+  enable(mut opts,Metadata)
+  enable(mut opts,SortPaths)
+  enable(mut opts,MaxDepth(1))
+  let t=snapshot(dir,opts,1)
+  if tree_len(t)==0 || !tree_is(t,0,Directory) { return Err(join_bytes("expected directory ",dir)) }
+  for i in 0..tree_len(t) {
+    if tree_error(t,i)!=0 { return Err(join_bytes("cannot inspect directory ",dir)) }
+  }
+  Ok(t)
+}
+
+pub fn runner_layout(runs:Bytes)->Result[Layout,Bytes] = {
+  let t=children(runs)?
+  let names=word_map()
+  let mut checkpoints=false
+  for i in 1..tree_len(t) {
+    let key=tree_name(t,i)
+    // The native pointer reader validates the marker and ownership.
+    if key!=".yard-runs-v1" {
+      if !tree_is(t,i,Directory) { return Err("unexpected entry in runner root") }
+      if key==".checkpoints" then { checkpoints=true }
+      else if key!=".adoptions" {
+        if !valid_alias(key) { return Err("unexpected directory in runner root") }
+        map_put(names,key,i)
+      }
+    }
+  }
+  Ok(Layout(names,checkpoints))
+}
+
+// These are the only private scratch directories produced by a restore
+// interrupted while constructing a workspace.
+fn stage(name:Bytes)->Bool = {
+  let prefix=".yard-recover-"
+  if name.len!=prefix.len+32 || !starts_with(name,0,prefix) { return false }
+  for i in prefix.len..name.len {
+    if !contains("0123456789abcdef",name[i]) { return false }
+  }
+  true
+}
+
+fn metadata(name:Bytes)->Bool =
+  name=="state" || name==".yard-attempt-v1" || name==".state.tmp"
+
+pub fn read_attempt(runs key:Bytes)->Result[Bytes,Bytes] = {
+  let t=children(join_bytes(join_bytes(runs,"/"),key))?
+  for i in 1..tree_len(t) {
+    let name=tree_name(t,i)
+    let disposable=name=="work" || name=="check" || stage(name)
+    if !(disposable && tree_is(t,i,Directory)) && !(metadata(name) && tree_is(t,i,File)) {
+      return Err("unexpected attempt entry")
+    }
+  }
+  // Also validates the marker, even for a name with no durable record.
+  invoke("yard-run","read",runs,key,"","")
+}
+
+// Names are in raw byte order. Directory entries give the sizes, but
+// only the independent v1 reader can establish content integrity.
+fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
+  let t=children(path)?
+  let result=word_map()
+  for i in 1..tree_len(t) {
+    let id=tree_name(t,i)
+    if !tree_is(t,i,File) || !valid_id(id) { return Err(join_bytes("invalid entry in ",path)) }
+    map_put(result,id,tree_size(t,i))
+  }
+  Ok(result)
+}
+
+pub fn objects(root:Bytes,log:Bool)->Result[Objects,Bytes] = {
+  let t=children(root)?
+  for i in 1..tree_len(t) {
+    let name=tree_name(t,i)
+    let area=name=="blobs" || name=="snapshots"
+    if !(area && tree_is(t,i,Directory)) && !(log && metadata(name) && tree_is(t,i,File)) {
+      return Err(join_bytes("unexpected entry in ",root))
+    }
+  }
+  let manifests=sizes(join_bytes(root,"/snapshots"))?
+  if log && map_len(manifests)!=0 { return Err("unexpected adoption snapshot") }
+  Ok(Objects(local(root),manifests,sizes(join_bytes(root,"/blobs"))?))
+}
+
+fn include_manifest(area:Objects,id:Bytes,used:WordMap)->Result[Unit,Bytes] = {
+  let data=get(area.store,"manifest",id)?
+  let mut pos=header().len
+  while pos<data.len decreases data.len-pos {
+    let row=entry(data,pos)
+    if row.kind!="d" {
+      if !map_has(area.blobs,row.id) { return Err(join_bytes("missing blob ",row.id)) }
+      map_put(used,row.id,map_get(area.blobs,row.id))
+    }
+    pos=row.next
+  }
+  Ok()
+}
+
+fn total(entries:WordMap,start:usize)->Result[usize,Bytes] = {
+  let mut n=start
+  for i in 0..map_len(entries) {
+    let size=map_get(entries,map_key(entries,i))
+    if size>usize_max()-n { return Err("inventory size overflow") }
+    n=n+size
+  }
+  Ok(n)
+}
+
+// The source includes every visible snapshot, including standalone saves.
+// The private store includes only checkpoints still named by an attempt.
+pub fn inspect_objects(area:Objects,needed:WordMap)->Result[Contents,Bytes] = {
+  let kept=word_map()
+  let used=word_map()
+  let problem=buffer()
+  for i in 0..map_len(area.manifests) {
+    let id=map_key(area.manifests,i)
+    if map_has(needed,id) {
+      map_put(kept,id,map_get(area.manifests,id))
+      scratch {
+        match include_manifest(area,id,used) {
+          Ok => (),
+          Err(reason) => {
+            buf_append(problem,"cannot verify snapshot ")
+            buf_append(problem,id)
+            buf_append(problem,": ")
+            buf_append(problem,reason)
+          }
+        }
+      }
+      if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+    }
+  }
+  let bytes=total(kept,total(used,0)?)?
+  Ok(Contents(kept,used,bytes,map_len(area.blobs)-map_len(used),map_len(area.manifests)-map_len(kept)))
+}

@@ -1,0 +1,119 @@
+// The inspection report contains identities and counts only. No program
+// locations, private notes, job names or source bytes cross this boundary.
+use inventory.{Contents,Inventory,Record}
+use projection.{sorted}
+use attempt_json.{quote,optional}
+
+pub type Report = {output:Bytes,complete:Bool}
+
+fn ordered(names:WordMap)->Vec[Bytes] = {
+  let mut keys=Vec[Bytes]()
+  for i in 0..map_len(names) { keys.push(map_key(names,i)) }
+  sorted(keys)
+}
+
+fn boolean(value:Bool)->Bytes = if value then "true" else "false"
+
+fn ids(dst:Buffer,items:WordMap)->Unit = {
+  buf_push(dst,91)
+  for i in 0..map_len(items) {
+    if i>0 { buf_push(dst,44) }
+    quote(dst,map_key(items,i))
+  }
+  buf_push(dst,93)
+}
+
+fn count(dst:Buffer,name:Bytes,n:usize)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_push(dst,58)
+  buf_append(dst,number_text(n))
+}
+
+fn scope(dst:Buffer,contents:Contents)->Unit = {
+  buf_append(dst,"{\"snapshots\":")
+  ids(dst,contents.snapshots)
+  count(dst,"blobs",map_len(contents.blobs))
+  count(dst,"bytes",contents.bytes)
+  count(dst,"loose_blobs",contents.loose)
+  count(dst,"unreferenced_snapshots",contents.unreferenced)
+  buf_push(dst,125)
+}
+
+fn attempt(dst:Buffer,row:Record)->Unit = {
+  buf_append(dst,"{\"attempt\":")
+  quote(dst,row.key)
+  buf_append(dst,",\"digest\":")
+  quote(dst,row.digest)
+  buf_append(dst,",\"status\":")
+  quote(dst,row.status)
+  buf_append(dst,",\"base\":")
+  quote(dst,row.base)
+  buf_append(dst,",\"candidate\":")
+  optional(dst,row.candidate)
+  buf_append(dst,",\"from\":")
+  optional(dst,row.parent)
+  buf_append(dst,",\"checkpoint\":")
+  optional(dst,row.checkpoint)
+  buf_append(dst,",\"resumed_from\":")
+  optional(dst,row.origin)
+  buf_append(dst,",\"pins\":[")
+  let pins=row.pins
+  for i in 0..pins.len/64 {
+    if i>0 { buf_push(dst,44) }
+    let start=i*64
+    quote(dst,pins[start..start+64])
+  }
+  buf_append(dst,"]}")
+}
+
+pub fn report(info:Inventory,in rows:Vec[Record],required:WordMap)->Report = {
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"inspection.v1\",\"generation\":")
+  quote(dst,info.generation)
+  buf_append(dst,",\"decision\":")
+  quote(dst,info.head)
+  buf_append(dst,",\"snapshot\":")
+  quote(dst,info.selected)
+  count(dst,"decisions",info.decisions)
+  buf_append(dst,",\"source\":")
+  scope(dst,info.source)
+  buf_append(dst,",\"checkpoints\":")
+  scope(dst,info.checkpoints)
+  buf_append(dst,",\"attempts\":[")
+  for i in 0..rows.len {
+    if i>0 { buf_push(dst,44) }
+    attempt(dst,rows[i])
+  }
+  buf_append(dst,"],\"ambiguous\":")
+  ids(dst,info.ambiguous)
+  buf_append(dst,",\"checkers\":[")
+  let pins=ordered(info.pins)
+  for i in 0..pins.len {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,"{\"sha256\":")
+    quote(dst,pins[i])
+    buf_append(dst,",\"stored\":")
+    buf_append(dst,boolean(map_get(info.pins,pins[i])==1))
+    buf_append(dst,",\"referenced\":")
+    buf_append(dst,boolean(map_has(info.source.blobs,pins[i])))
+    buf_push(dst,125)
+  }
+  buf_append(dst,"],\"required\":[")
+  let wanted=ordered(required)
+  let mut complete=map_len(info.ambiguous)==0
+  for i in 0..wanted.len {
+    if i>0 { buf_push(dst,44) }
+    let present=map_has(info.source.snapshots,wanted[i])
+    if !present { complete=false }
+    buf_append(dst,"{\"id\":")
+    quote(dst,wanted[i])
+    buf_append(dst,",\"present\":")
+    buf_append(dst,boolean(present))
+    buf_push(dst,125)
+  }
+  buf_append(dst,"],\"complete\":")
+  buf_append(dst,boolean(complete))
+  buf_append(dst,"}\n")
+  Report(buf_take_bytes(dst),complete)
+}

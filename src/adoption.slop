@@ -4,7 +4,7 @@ use std.process.{capture}
 use host.{helper,response,invoke}
 use store.{Store,local,verify,put_blob,get}
 use files.{prepare}
-use attempt.{passed}
+use attempt.{Evidence,passed}
 use history.{valid_id}
 use receipt.{valid_alias}
 
@@ -31,7 +31,7 @@ pub fn decide()->Result[Bytes,Bytes] = {
   response(capture(args,""),op)
 }
 
-type Decision = {snapshot:Bytes,previous:Bytes,attempt:Bytes,evidence:Bytes}
+pub type Decision = {snapshot:Bytes,previous:Bytes,attempt:Bytes,evidence:Bytes}
 
 fn encode(d:Decision)->Bytes = {
   let output=buffer()
@@ -47,7 +47,7 @@ fn encode(d:Decision)->Bytes = {
   buf_take_bytes(output)
 }
 
-fn decision(log:Store,id:Bytes)->Result[Decision,Bytes] = {
+pub fn decision(log:Store,id:Bytes)->Result[Decision,Bytes] = {
   let raw=get(log,"blob",id)?
   let mut fields=Vec[Bytes]()
   let mut pos=0
@@ -101,14 +101,24 @@ fn install(log:Store,d:Decision)->Result[Bytes,Bytes] = {
   Ok(render(id,d))
 }
 
-fn check(log:Store,runs:Bytes,d:Decision)->Result[Unit,Bytes] = {
-  if d.previous=="" { return Ok() }
-  let proof=passed(runs,d.attempt)?
-  let before=decision(log,d.previous)?
+pub fn check_evidence(d before:Decision,proof:Evidence)->Result[Unit,Bytes] = {
   if proof.digest!=d.evidence || proof.candidate!=d.snapshot || proof.base!=before.snapshot {
     return Err("decision does not match its evidence")
   }
   Ok()
+}
+
+fn check(log:Store,runs:Bytes,d:Decision)->Result[Unit,Bytes] = {
+  if d.previous=="" { return Ok() }
+  let proof=passed(runs,d.attempt)?
+  check_evidence(d,decision(log,d.previous)?,proof)
+}
+
+pub fn pointer(state:Bytes)->Result[Bytes,Bytes] = {
+  if state.len!=65 || state[64]!=10 || !valid_id(state[0..64]) {
+    return Err("invalid decision pointer")
+  }
+  Ok(state[0..64])
 }
 
 fn page(log:Store,runs start:Bytes)->Result[Bytes,Bytes] = {
@@ -139,10 +149,7 @@ pub fn decide_locked()->Result[Bytes,Bytes] = {
     prepare(log,store.path)?
     return install(log,Decision(arg(5),"","",""))
   }
-  if state.len!=65 || state[64]!=10 || !valid_id(state[0..64]) {
-    return Err("invalid decision pointer")
-  }
-  let id=state[0..64]
+  let id=pointer(state)?
   if op=="history" { return page(log,runs,if argc()==6 then arg(5) else id) }
   let current=decision(log,id)?
   check(log,runs,current)?

@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Recovery inspection](docs/inspection.md) checks the full history of a stopped runner and its source store. `yard inspect` identifies the generation and verifies the referenced bytes. `./dev inspect` also checks whether the store contains the compiler source pinned by the adopted Yard tree.
 - [GitHub integration](docs/github.md) imports PRs and branches as unverified proposals, checks an explicitly trusted snapshot, and publishes adopted source to a GitHub branch. Run `./dev github --help` from the mirror checkout.
 - [Developing Yard with Yard](docs/development.md) uses a local runner for changes to this project. The optional `./dev` helper starts a task from the last adopted source, runs the project checks and can export a verified patch for the public Git mirror.
 - [Replay and undo](docs/composition.md) apply a passed attempt's file changes or their inverse to another snapshot. The resulting candidate must pass its own checks before adoption.
@@ -88,6 +89,7 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard current STORE RUNS` | Current decision with its verified snapshot ID |
 | `yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION` | Decision selecting the passed candidate, conditional on the previous decision ID |
 | `yard history STORE RUNS [DECISION]` | Up to 32 decisions, newest first, one JSON object per line |
+| `yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]` | A verified [recovery inventory](docs/inspection.md) for a stopped runner. Exit 2 includes a report explaining incomplete coverage. |
 
 Diff records use `path_hex` for arbitrary POSIX filename bytes. For example, `76616c7565` means `value`. Each side is either `null` for an absent entry or an object with `kind` and `id`. A directory's ID is `null`. A rename appears as a removal and an addition. Errors return a nonzero exit status with diagnostics on stderr.
 
@@ -116,6 +118,15 @@ make yard-recover
 
 The standalone reader needs only [native/recover.c](native/recover.c), a C toolchain and libcrypto. Keep a trusted copy of the reader and snapshot IDs separately. An ID verifies contents but does not authenticate the author.
 
+To check a whole runner, use the compiled Yard command. With the two saves from the round trip, select the first as the starting point and require the second to remain available for recovery.
+
+```sh
+./yard seed "$demo/store" "$demo/runs" "$first"
+./yard inspect "$demo/store" "$demo/runs" --require "$second"
+```
+
+Stop writers before inspection. A missing dependency or damaged record can be diagnosed without running project code. Inspection leaves both directories unchanged.
+
 ## Rebuild the pair
 
 ```sh
@@ -124,7 +135,7 @@ make bootstrap
 
 This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. The independent reader restores each tree. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task started by the earlier binary.
 
-The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. The ID alone contains no source bytes. Keep the store as well if you need offline recovery.
+The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 
 Run `make check-v1` from a checkout containing the original Yard commit to exercise its reader against new saves. Run `make check-git` separately to [compare two commits with the same files](docs/git-endpoints.md#two-commits-with-one-snapshot). Neither check adds a Git dependency to recovery.
 

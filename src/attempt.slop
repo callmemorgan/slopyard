@@ -86,7 +86,7 @@ fn request(dst:Buffer,a:Answer)->Unit = {
   paths(dst,"delete",a.deletions)
 }
 
-fn same_paths(a b:WordMap)->Bool = {
+pub fn same_paths(a b:WordMap)->Bool = {
   if map_len(a)!=map_len(b) { return false }
   for i in 0..map_len(a) { if !map_has(b,map_key(a,i)) { return false } }
   true

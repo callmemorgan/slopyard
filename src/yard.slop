@@ -5,6 +5,8 @@ use history.{diff,valid_id}
 use handoff.{capture,resolve}
 use runner.{run,locked,runner_op}
 use adoption.{decision_op,decide,decide_locked}
+use inspection.{inspect}
+use inspection_json.{Report}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -34,6 +36,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard current STORE RUNS\n")
   buf_append(dst,"yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION\n")
   buf_append(dst,"yard history STORE RUNS [DECISION]\n")
+  buf_append(dst,"yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]\n")
   buf_take_bytes(dst)
 }
 
@@ -75,7 +78,35 @@ fn command()->Result[Bytes,Bytes] = {
   Err(usage())
 }
 
-fn main()->usize = match command() {
+fn inventory()->Result[Report,Bytes] = {
+  if argc()<3 || argc()%2!=1 || arg(1)=="" || arg(2)=="" { return Err(usage()) }
+  let required=word_map()
+  let mut expected=""
+  let mut i=3
+  while i<argc() decreases argc()-i {
+    let id=arg(i+1)
+    if !valid_id(id) { return Err("expected a full lowercase ID") }
+    if arg(i)=="--expect" && expected=="" then { expected=id }
+    else if arg(i)=="--require" then map_put(required,id,1)
+    else { return Err(usage()) }
+    i=i+2
+  }
+  inspect(arg(1),arg(2),required,expected)
+}
+
+fn run_inspection()->usize = match inventory() {
+  Ok(report) => {
+    print_bytes(report.output)
+    if report.complete then 0 else 2
+  },
+  Err(message) => {
+    err_bytes("yard: ")
+    err_line(message)
+    1
+  }
+}
+
+fn run_command()->usize = match command() {
   Ok(output) => {
     print_bytes(output)
     0
@@ -87,3 +118,5 @@ fn main()->usize = match command() {
     if message=="missing object" && argc()>0 && arg(0)=="resolve" then 3 else 1
   }
 }
+
+fn main()->usize = if argc()>0 && arg(0)=="inspect" then run_inspection() else run_command()

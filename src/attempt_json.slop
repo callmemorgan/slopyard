@@ -3,7 +3,7 @@ use attempt.{State,Answer,Plan,outcome,selected,add_path,terminal}
 use json.{at,advance,member,object_start,string,skip_space,read_json}
 use history.{hex_path}
 
-fn quote(dst:Buffer,value:Bytes)->Unit = {
+pub fn quote(dst:Buffer,value:Bytes)->Unit = {
   let digits="0123456789abcdef"
   buf_push(dst,34)
   for i in 0..value.len {
@@ -29,7 +29,7 @@ fn path(dst:Buffer,value:Bytes)->Unit = {
   }
 }
 
-fn optional(dst:Buffer,value:Bytes)->Unit = {
+pub fn optional(dst:Buffer,value:Bytes)->Unit = {
   if value=="" then buf_append(dst,"null") else quote(dst,value)
 }
 

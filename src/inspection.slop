@@ -1,0 +1,219 @@
+// A generation binds logical roots. Verification independently follows each
+// reference so a matching root digest cannot hide a missing object.
+use adoption.{Decision,decision,check_evidence,pointer}
+use attempt.{State,load,terminal,same_answer,same_paths,Evidence}
+use host.{invoke}
+use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,inspect_objects}
+use store.{local}
+use history.{valid_id}
+use inspection_json.{Report,report}
+
+// Keep only immutable values in the index. The original records remain
+// available for checking grants on parent edges without reopening files.
+fn record(state:State,raw:Bytes)->Record = {
+  let p=state.plan
+  let pins=buffer()
+  for i in 0..map_len(p.checks) { buf_append(pins,text_get(p.pins,i)) }
+  Record(p.key,raw,raw[0..64],p.base,state.status,p.parent,p.origin,state.checkpoint,
+         state.candidate,buf_take_bytes(pins))
+}
+
+fn line(dst:Buffer,tag value:Bytes)->Unit = {
+  buf_append(dst,tag)
+  buf_append(dst,value)
+  buf_push(dst,10)
+}
+
+fn missing(kind id:Bytes)->Bytes = join_bytes(join_bytes("missing ",kind),join_bytes(" ",id))
+
+fn require_snapshot(area:Objects,id:Bytes)->Result[Unit,Bytes] = {
+  if !map_has(area.manifests,id) { return Err(missing("source snapshot",id)) }
+  Ok()
+}
+
+fn checkpoint(area:Objects,id:Bytes,needed:WordMap)->Result[Unit,Bytes] = {
+  if id!="" {
+    if !map_has(area.manifests,id) { return Err(missing("checkpoint",id)) }
+    map_put(needed,id,1)
+  }
+  Ok()
+}
+
+// An attempt has at most one parent. Mark each path with its starting
+// index to detect cycles without recursion or a depth limit.
+fn lineage(in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
+  let seen=words(rows.len)
+  for i in 0..rows.len {
+    let mut j=i
+    let mut left=rows.len
+    while j<rows.len && word_get(seen,j)==0 && left>0 decreases left {
+      word_set(seen,j,i+1)
+      let p=rows[j]
+      if p.parent=="" then { j=rows.len }
+      else {
+        if !map_has(index,p.parent) { return Err(missing("parent attempt",p.parent)) }
+        j=map_get(index,p.parent)
+      }
+      left=left-1
+    }
+    if j<rows.len && word_get(seen,j)==i+1 {
+      return Err(join_bytes("cycle in attempt lineage at ",rows[j].key))
+    }
+  }
+  Ok()
+}
+
+fn related(child parent:State)->Bool = {
+  let p=child.plan
+  let base=parent.plan
+  if !same_paths(p.allowed,base.allowed) { return false }
+  if p.derived=="" {
+    if p.job!=base.job || p.base!=base.base || p.fixed!=base.fixed { return false }
+    if p.origin=="" {
+      // A recheck may change its programs, but not the submitted answer.
+      return terminal(parent) && child.candidate!="" && child.candidate==parent.candidate &&
+        map_len(p.checks)>0 && same_answer(child.answer,parent.answer)
+    }
+    // A resume may name an older checkpoint of a still-working parent.
+    if parent.status=="preparing" || parent.checkpoint=="" || child.checkpoint=="" { return false }
+  } else if parent.status!="passed" { return false }
+  // Resume, replay and undo inherit the ordered pins.
+  if map_len(p.checks)!=map_len(base.checks) { return false }
+  for i in 0..map_len(p.checks) {
+    if text_get(p.pins,i)!=text_get(base.pins,i) { return false }
+  }
+  true
+}
+
+fn verify_record(state:State,source recovery:Objects,needed pins:WordMap)->Result[Unit,Bytes] = {
+  let p=state.plan
+  require_snapshot(source,p.base)?
+  if state.candidate!="" { require_snapshot(source,state.candidate)? }
+  checkpoint(recovery,state.checkpoint,needed)?
+  checkpoint(recovery,p.origin,needed)?
+  let mut pending=false
+  for i in 0..map_len(p.checks) {
+    if text_length(state.results,i)==0 then { pending=true }
+    else if pending { return Err("out-of-order check results") }
+    map_put(pins,text_get(p.pins,i),0)
+  }
+  Ok()
+}
+
+fn read_decision(log:Objects,id:Bytes)->Result[Decision,Bytes] = {
+  if !map_has(log.blobs,id) { return Err(missing("decision",id)) }
+  match decision(log.store,id) {
+    Ok(d) => Ok(d),
+    Err(reason) => Err(join_bytes(join_bytes("decision ",id),join_bytes(": ",reason)))
+  }
+}
+
+fn history(log source:Objects,first:Decision,in rows:Vec[Record],index:WordMap)->Result[usize,Bytes] = {
+  let mut d=first
+  let mut left=map_len(log.blobs)
+  require_snapshot(source,d.snapshot)?
+  while d.previous!="" && left>0 decreases left {
+    if !map_has(index,d.attempt) { return Err(missing("adoption attempt",d.attempt)) }
+    let row=rows[map_get(index,d.attempt)]
+    let before=read_decision(log,d.previous)?
+    if row.status!="passed" { return Err(join_bytes("unverified adoption ",d.attempt)) }
+    match check_evidence(d,before,Evidence(row.base,row.candidate,row.digest)) {
+      Ok => (),
+      Err(reason) => { return Err(problem(d.attempt,reason)) }
+    }
+    require_snapshot(source,before.snapshot)?
+    d=before
+    left=left-1
+  }
+  if d.previous!="" || left==0 { return Err("cycle in decision history") }
+  Ok(map_len(log.blobs)-left+1)
+}
+
+// A pin identifies the bytes of a program. Never consult an absolute path
+// from a record or execute a verifier during inspection.
+fn check_pins(source:Objects,contents:Contents,pins:WordMap)->Result[Unit,Bytes] = {
+  for i in 0..map_len(pins) {
+    let pin=map_key(pins,i)
+    if map_has(source.blobs,pin) {
+      if !map_has(contents.blobs,pin) {
+        match invoke("yard-recover","verify-blob",source.store.path,pin,"","") {
+          Ok(result) => {
+            if result!=join_bytes(pin,"\n") { return Err("invalid checker digest") }
+          },
+          Err(reason) => { return Err(join_bytes("cannot verify stored checker ",pin)) }
+        }
+      }
+      map_put(pins,pin,1)
+    }
+  }
+  Ok()
+}
+
+fn problem(key reason:Bytes)->Bytes =
+  join_bytes(join_bytes("attempt ",key),join_bytes(": ",reason))
+
+fn at_attempt[T](key:Bytes,result:Result[T,Bytes])->Result[T,Bytes] = match result {
+  Ok(value) => Ok(value),
+  Err(reason) => Err(problem(key,reason))
+}
+
+pub fn inspect(root runs:Bytes,required:WordMap,expected:Bytes)->Result[Report,Bytes] = {
+  let mut rows=Vec[Record]()
+  let head=pointer(invoke("yard-run","inspect",root,runs,"","")?)?
+  let layout=runner_layout(runs)?
+  let source=objects(root,false)?
+  let log=objects(join_bytes(runs,"/.adoptions"),true)?
+  let first=read_decision(log,head)?
+  let private_root=join_bytes(runs,"/.checkpoints")
+  let recovery=if layout.has_checkpoints then objects(private_root,false)?
+    else Objects(local(private_root),word_map(),word_map())
+  let canonical=buffer()
+  buf_append(canonical,"yard-generation-v1\n")
+  line(canonical,"decision ",head)
+  let needed=word_map()
+  let pins=word_map()
+  let ambiguous=word_map()
+  let index=word_map()
+  for i in 0..map_len(layout.keys) {
+    let key=map_key(layout.keys,i)
+    let raw=at_attempt(key,read_attempt(runs,key))?
+    if raw.len==0 then {
+      line(canonical,"ambiguous ",key)
+      map_put(ambiguous,key,1)
+    } else {
+      let state=at_attempt(key,load(raw,key))?
+      match verify_record(state,source,recovery,needed,pins) {
+        Ok => (),
+        Err(reason) => { return Err(problem(key,reason)) }
+      }
+      // load has verified the checksum of the exact bytes we parsed.
+      buf_append(canonical,"attempt ")
+      buf_append(canonical,key)
+      line(canonical," ",raw[0..64])
+      map_put(index,key,rows.len)
+      rows.push(record(state,raw))
+    }
+  }
+  lineage(rows,index)?
+  for i in 0..rows.len {
+    let row=rows[i]
+    if row.parent!="" {
+      let parent=rows[map_get(index,row.parent)]
+      if !related(load(row.raw,row.key)?,load(parent.raw,parent.key)?) {
+        return Err(join_bytes("inconsistent parent for attempt ",row.key))
+      }
+    }
+  }
+  let count=history(log,source,first,rows,index)?
+  let published=inspect_objects(source,source.manifests)?
+  let checkpoints=inspect_objects(recovery,needed)?
+  check_pins(source,published,pins)?
+  for i in 0..map_len(source.manifests) {
+    line(canonical,"snapshot ",map_key(source.manifests,i))
+  }
+  let hash=invoke("yard-io","hash","","","",buf_take_bytes(canonical))?
+  if hash.len!=65 || hash[64]!=10 || !valid_id(hash[0..64]) { return Err("invalid generation digest") }
+  if expected!="" && expected!=hash[0..64] { return Err("unexpected generation") }
+  let info=Inventory(hash[0..64],head,first.snapshot,count,ambiguous,published,checkpoints,pins)
+  Ok(report(info,rows,required))
+}

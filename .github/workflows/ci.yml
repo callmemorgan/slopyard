@@ -95,6 +95,18 @@ jobs:
             actual=$(./dev current | python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshot"])')
             test "$claimed" = "$actual"
           fi
+      - name: Check the compiler source needed for offline recovery
+        shell: bash
+        run: |
+          # The seed contains the pin. The actual source needs a separate save.
+          status=0
+          ./dev inspect > "$RUNNER_TEMP/seed.json" || status=$?
+          test "$status" = 2
+          python3 -c 'import json,sys; assert json.load(sys.stdin)["project"]["reason"] == "compiler-snapshot-missing"' < "$RUNNER_TEMP/seed.json"
+          mkdir "$RUNNER_TEMP/compiler"
+          git -C .toolchain/sloplang archive "$(cat slop.version)" | tar -xf - -C "$RUNNER_TEMP/compiler"
+          test "$(./yard save .yard "$RUNNER_TEMP/compiler")" = "$(cat slop.snapshot)"
+          ./dev inspect > "$RUNNER_TEMP/ready.json"
       - name: Restore and rebuild both projects, then check the known compiler tree
         shell: bash
         run: |

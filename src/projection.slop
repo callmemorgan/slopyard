@@ -44,7 +44,7 @@ fn merge_pass(in src:Vec[Bytes],mut dst:Vec[Bytes],width:usize)->Unit = {
 }
 
 // Unsigned byte order, the same order as a manifest.
-fn sorted(in src:Vec[Bytes])->Vec[Bytes] = {
+pub fn sorted(in src:Vec[Bytes])->Vec[Bytes] = {
   let mut front=copy(src)
   let mut back=copy(src)
   let mut width=1

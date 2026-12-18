@@ -5,21 +5,28 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-import yard_git as transport
+# Inspect is a read-only, Git-free path, including on a fresh restore.
+if sys.argv[1:2] != ["inspect"]:
+    import yard_git as transport
 
 ROOT = Path(__file__).resolve().parent
 STORE = ROOT / ".yard"
 RUNS = ROOT / ".yard-runs"
 CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
 GITHUB_JOB = "yard/github/"
+COMPILER_PIN = b"slop.snapshot"
+OBJECT_ID = re.compile(rb"[0-9a-f]{64}")
 
 USAGE = """./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
+./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
 ./dev start NAME PATH...                  # fixed outputs
 ./dev start NAME --allow PATH [--allow PATH ...]
 ./dev checkpoint NAME [--note TEXT]
@@ -46,6 +53,86 @@ def yard(op, *args):
 
 def record(op, *args):
     return json.loads(yard(op, STORE, RUNS, *args))
+
+
+def adopted_pin(snapshot):
+    """Find slop.snapshot in the verified, adopted tree, independent of the checkout."""
+    wanted = COMPILER_PIN.hex().encode()
+    manifest = yard("manifest", STORE, snapshot)
+    for line in manifest.splitlines()[1:]:
+        kind, blob, path = line.split(b" ")
+        if path != wanted:
+            continue
+        if kind not in (b"f", b"x") or not OBJECT_ID.fullmatch(blob):
+            raise SystemExit("dev: adopted slop.snapshot is not a regular file")
+        break
+    else:
+        return None
+
+    # The verified tree supplies the ID. Read only this blob and bind the
+    # exact bytes used for the requirement to the ID before trusting it.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fds = []
+    try:
+        fds.append(os.open(STORE, flags | os.O_DIRECTORY))
+        fds.append(os.open("blobs", flags | os.O_DIRECTORY, dir_fd=fds[-1]))
+        fds.append(os.open(blob, flags | os.O_NONBLOCK, dir_fd=fds[-1]))
+        info = os.fstat(fds[-1])
+        if not stat.S_ISREG(info.st_mode) or info.st_size != 65:
+            raise SystemExit("dev: adopted slop.snapshot must contain one ID and LF")
+        with os.fdopen(fds[-1], "rb", closefd=False) as stream:
+            content = stream.read(66)
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+    if hashlib.sha256(content).hexdigest().encode() != blob:
+        raise SystemExit("dev: slop.snapshot does not match its blob ID")
+    if not (content[64:] == b"\n" and OBJECT_ID.fullmatch(content[:64])):
+        raise SystemExit("dev: adopted slop.snapshot must contain one ID and LF")
+    return {"blob": blob.decode(), "snapshot": content[:64].decode()}
+
+
+def inspect_project(*args):
+    """Native integrity report plus this project's compiler requirement."""
+    if args and (len(args) != 2 or args[0] != "--expect"):
+        raise SystemExit(USAGE)
+    # Keep the inventory report for incomplete copies. A structural error
+    # has already been explained on stderr by the native inspector.
+    result = subprocess.run([ROOT / "yard", "inspect", STORE, RUNS, *args], cwd=ROOT,
+                            stdout=subprocess.PIPE, check=False)
+    if result.returncode not in (0, 2):
+        raise SystemExit("dev: yard inspect failed")
+    try:
+        report = json.loads(result.stdout)
+        snapshots = report["source"]["snapshots"]
+        valid = (report["type"] == "inspection.v1" and isinstance(snapshots, list)
+                 and report["snapshot"] in snapshots
+                 and report["complete"] is (result.returncode == 0))
+    except (ValueError, KeyError, TypeError) as error:
+        raise SystemExit("dev: unexpected yard inspect reply") from error
+    if not valid or "project" in report:
+        raise SystemExit("dev: unexpected yard inspect reply")
+    # Read the pin from the adopted snapshot named by this same report,
+    # never from the live checkout or Git, and never run what it names.
+    pin = adopted_pin(report["snapshot"])
+    compiler = {"pin": COMPILER_PIN.decode(), "blob": None, "snapshot": None, "available": False}
+    if pin is None:
+        reason = "compiler-pin-missing"
+        action = "adopt a source snapshot containing slop.snapshot"
+    else:
+        compiler.update(pin, available=pin["snapshot"] in snapshots)
+        reason = None if compiler["available"] else "compiler-snapshot-missing"
+        action = None if compiler["available"] else (
+            "save the pinned Slop source tree in the store with yard save "
+            "and compare the ID with slop.snapshot")
+    # Project readiness is separate from core integrity in report["complete"].
+    # Neither says whether a built toolchain exists on this host.
+    report["project"] = {
+        "type": "project.v1", "ready": reason is None,
+        "status": "ready" if reason is None else "incomplete",
+        "reason": reason, "action": action, "compiler": compiler,
+    }
+    return report
 
 
 def git_snapshot(tmp, store, revision=None):
@@ -345,6 +432,8 @@ def main(op, *args):
         return mirror(op, *args)
     if op == "start" and args:
         return start(*args)
+    if op == "inspect":
+        return inspect_project(*args)
     if op == "adopt" and len(args) == 1:
         task = project_task(args[0])
         if task["job"].startswith(GITHUB_JOB):
@@ -382,3 +471,5 @@ if __name__ == "__main__":
         checking = checking or sys.argv[1:3] == ["github", "check"]
         if checking and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)
+        if sys.argv[1] == "inspect" and not (reply["complete"] and reply["project"]["ready"]):
+            sys.exit(2)
