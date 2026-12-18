@@ -42,7 +42,12 @@ plaintext scratch files, and reports contain local attempt names and IDs.
 An attempt marker without a record could be a rejected start or a lost
 report. Both leave the same bytes. An unreferenced marker appears in
 `ambiguous` and makes the result incomplete. A referenced missing record
-is a hard failure. Preserve the evidence. For a known rejected start,
+is a hard failure. So is a missing record alongside a work, check or
+restore staging directory. The runner writes the record before creating
+any of those directories. Inspection checks their names and types without
+opening them, even when a worker has removed read permission.
+
+Preserve the evidence. For a known rejected start,
 correct the original request and start again with the same name. Never
 guess the contents of a lost record.
 

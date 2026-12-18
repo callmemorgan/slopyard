@@ -168,8 +168,30 @@ class Inspect(unittest.TestCase):
         (job / "check").mkdir()
         (job / "check/leftover").write_text("scratch")
         (job / ".state.tmp").write_text("stale")
-        (job / (".yard-recover-" + "a" * 32)).mkdir()
+        staging = job / (".yard-recover-" + "a" * 32)
+        staging.mkdir()
         self.assertEqual(self.inspect(), before)
+        for scratch in (job / "work", job / "check", staging):
+            with self.subTest(directory=scratch.name):
+                scratch.chmod(0)
+                try:
+                    self.assertEqual(self.inspect(), before)
+                finally:
+                    scratch.chmod(0o700)
+
+    def test_scratch_directories_require_a_record(self):
+        self.submit("/bin/true")
+        self.call("recheck", "derived", "a")
+        job = self.runs / "derived"
+        (job / "state").unlink()
+        self.assertEqual(self.inspect(code=2)["ambiguous"], ["derived"])
+        for name in ("work", "check", ".yard-recover-" + "b" * 32):
+            with self.subTest(directory=name):
+                (job / name).mkdir()
+                try:
+                    self.assertIn(b"derived", self.inspect(code=1))
+                finally:
+                    (job / name).rmdir()
 
     def test_unreferenced_bytes_and_old_checkpoints(self):
         self.call("start", "a", "edit", self.base, "--allow", "x")

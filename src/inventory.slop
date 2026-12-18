@@ -18,9 +18,11 @@ pub type Inventory = {
   ambiguous:WordMap,source:Contents,checkpoints:Contents,pins:WordMap
 }
 
-fn children(dir:Bytes)->Result[PathTree,Bytes] = {
+fn children(dir:Bytes,with_sizes:Bool)->Result[PathTree,Bytes] = {
   let mut opts=tree_options()
-  enable(mut opts,Metadata)
+  // Metadata opens child directories to check emptiness even at MaxDepth.
+  // Only object directories need sizes. Leave worker trees unopened.
+  if with_sizes { enable(mut opts,Metadata) }
   enable(mut opts,SortPaths)
   enable(mut opts,MaxDepth(1))
   let t=snapshot(dir,opts,1)
@@ -32,7 +34,7 @@ fn children(dir:Bytes)->Result[PathTree,Bytes] = {
 }
 
 pub fn runner_layout(runs:Bytes)->Result[Layout,Bytes] = {
-  let t=children(runs)?
+  let t=children(runs,false)?
   let names=word_map()
   let mut checkpoints=false
   for i in 1..tree_len(t) {
@@ -65,22 +67,27 @@ fn metadata(name:Bytes)->Bool =
   name=="state" || name==".yard-attempt-v1" || name==".state.tmp"
 
 pub fn read_attempt(runs key:Bytes)->Result[Bytes,Bytes] = {
-  let t=children(join_bytes(join_bytes(runs,"/"),key))?
+  let t=children(join_bytes(join_bytes(runs,"/"),key),false)?
+  let mut has_tree=false
   for i in 1..tree_len(t) {
     let name=tree_name(t,i)
     let disposable=name=="work" || name=="check" || stage(name)
-    if !(disposable && tree_is(t,i,Directory)) && !(metadata(name) && tree_is(t,i,File)) {
+    if disposable && tree_is(t,i,Directory) then { has_tree=true }
+    else if !metadata(name) || !tree_is(t,i,File) {
       return Err("unexpected attempt entry")
     }
   }
   // Also validates the marker, even for a name with no durable record.
-  invoke("yard-run","read",runs,key,"","")
+  let raw=invoke("yard-run","read",runs,key,"","")?
+  // The runner persists a record before it restores any of these trees.
+  if raw.len==0 && has_tree { return Err("workspace exists without its attempt record") }
+  Ok(raw)
 }
 
 // Names are in raw byte order. Directory entries give the sizes, but
 // only the independent v1 reader can establish content integrity.
 fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
-  let t=children(path)?
+  let t=children(path,true)?
   let result=word_map()
   for i in 1..tree_len(t) {
     let id=tree_name(t,i)
@@ -91,7 +98,7 @@ fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
 }
 
 pub fn objects(root:Bytes,log:Bool)->Result[Objects,Bytes] = {
-  let t=children(root)?
+  let t=children(root,false)?
   for i in 1..tree_len(t) {
     let name=tree_name(t,i)
     let area=name=="blobs" || name=="snapshots"
