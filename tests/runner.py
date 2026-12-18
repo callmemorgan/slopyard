@@ -283,6 +283,7 @@ class Runner(unittest.TestCase):
 
     def test_interrupted_checks_restart_in_one_environment(self):
         first, second, flags, a, b = self.opposites()
+        pins = [(str(p), sha(p.read_bytes())) for p in (first, second)]
         seed = json.loads(self.cli("seed", self.store, self.runs, self.base))
         continuations = {
             "retry": ("retry", (), b""),
@@ -300,13 +301,40 @@ class Runner(unittest.TestCase):
                 self.assertEqual(results(mixed), ["failed", "passed"])
                 self.assertEqual(mixed["status"], "failed")
                 self.assertEqual(mixed["candidate"], partial["candidate"])
-                self.assertEqual(
-                    [(c["program"], c["sha256"]) for c in mixed["checks"]],
-                    [(c["program"], c["sha256"]) for c in partial["checks"]],
-                )
+                for state in (partial, mixed):
+                    self.assertEqual([(c["program"], c["sha256"]) for c in state["checks"]], pins)
                 self.assertEqual(self.action(op, *args, key=key, data=data, env=a), mixed)
                 self.action("adopt", seed["id"], key=key, fail=True)
         self.assertEqual(json.loads(self.cli("current", self.store, self.runs)), seed)
+
+    def test_interrupted_recheck_on_a_relocated_runner(self):
+        first, second, _, a, b = self.opposites()
+        seed = json.loads(self.cli("seed", self.store, self.runs, self.base))
+        self.start("--fixed", "file")
+        (self.work / "file").write_bytes(b"submitted")
+        source = self.action("finish", "ready")
+        pending = self.stop(second, "recheck", "a", "--check", first, "--check", second,
+                            key="again", env=a)
+        self.assertEqual(results(pending), ["passed", None])
+        before = json.loads(self.cli("inspect", self.store, self.runs))
+        self.assertTrue(before["complete"])
+
+        # Only the durable roots move. The trusted checkers stay provisioned.
+        original = self.store, self.runs
+        self.store = shutil.copytree(self.store, self.root / "another store")
+        self.runs = shutil.copytree(self.runs, self.root / "another runner")
+        copy = self.cli("inspect", self.store, self.runs, "--expect", before["generation"])
+        self.assertEqual(json.loads(copy), before)
+        self.assertEqual(results(self.action("status", key="again")), ["passed", None])
+        final = self.action("retry", key="again", env=b)
+        self.assertEqual(final["candidate"], source["candidate"])
+        self.assertEqual((final["status"], results(final)), ("failed", ["failed", "passed"]))
+        self.action("adopt", seed["id"], key="again", fail=True)
+        after = json.loads(self.cli("inspect", self.store, self.runs))
+        self.assertNotEqual(after["generation"], before["generation"])
+        self.assertEqual(after["decision"], seed["id"])
+        self.assertEqual(after["source"], before["source"])
+        self.assertEqual(json.loads(self.cli("inspect", *original)), before)
 
     def test_repeated_interruption_discards_earlier_results(self):
         first, second, flags, a, b = self.opposites()

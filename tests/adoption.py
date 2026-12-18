@@ -28,7 +28,7 @@ class Adoption(unittest.TestCase):
     def invoke(self, op, *args):
         return subprocess.run(
             [YARD, op, self.store, self.runs, *args],
-            capture_output=True, timeout=15, cwd=self.root, env={"PATH": ""},
+            capture_output=True, timeout=15, cwd=self.root, env={"PATH": ""}, check=False,
         )
 
     def call(self, op, *args, fail=False):
@@ -97,9 +97,15 @@ class Adoption(unittest.TestCase):
         self.submit("a", "before")
         self.submit("b", "before")
         self.assertEqual(self.seed["snapshot"], self.base)
+        before = self.call("inspect")
         current = self.call("adopt", "a", self.seed["id"])
         self.assertNotEqual(current["id"], self.seed["id"])
         self.assertEqual(current["snapshot"], self.base)
+        after = self.call("inspect")
+        self.assertEqual(after["source"], before["source"])
+        self.assertEqual(after["attempts"], before["attempts"])
+        self.assertNotEqual(after["generation"], before["generation"])
+        self.call("inspect", "--expect", before["generation"], fail=True)
         self.call("adopt", "b", self.seed["id"], fail=True)
         other = self.call("adopt", "b", current["id"])
         self.call("adopt", "a", self.seed["id"], fail=True)
@@ -123,6 +129,7 @@ class Adoption(unittest.TestCase):
         (self.runs / "test/state").unlink()
         self.call("current", fail=True)
         self.call("history", fail=True)
+        self.call("inspect", fail=True)
         restored = self.root / "restored"
         subprocess.check_output([YARD.with_name("yard-recover"), "restore",
                                  self.store, candidate, restored])
