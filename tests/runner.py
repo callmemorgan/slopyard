@@ -22,6 +22,10 @@ def executable(path, body):
     return path
 
 
+def results(record):
+    return [check["result"] for check in record["checks"]]
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -215,13 +219,10 @@ class Runner(unittest.TestCase):
         self.assertNotEqual(lost.returncode, 0)
         self.assertEqual(self.action("status"), replay)
 
-    def test_interrupted_checker_reuses_frozen_candidate(self):
-        first = executable(self.root / "count", 'echo yes >> "$COUNT"')
-        second = executable(self.root / "value", 'test "$(cat file)" = first')
-        self.start("--fixed", "file", "--check", first, "--check", second)
-        (self.work / "file").write_text("first")
-        # Place a test-only wrapper at the bridge boundary. Stop just before
-        # the second check, after the first check has been recorded.
+    def bridge(self):
+        # Place a test-only wrapper at the bridge boundary. It stops the
+        # runner just before the check named by STOP, after every earlier
+        # result of that invocation has been recorded.
         for tool in ("yard", "yard-io", "yard-recover"):
             shutil.copy2(ROOT / tool, self.root / tool)
         shutil.copy2(ROOT / "yard-run", self.root / "bridge")
@@ -229,36 +230,114 @@ class Runner(unittest.TestCase):
             self.root / "yard-run",
             'if [ "$1" = check ] && [ "$3" = "$STOP" ]; then kill -KILL $$; fi\nexec "$BRIDGE" "$@"',
         )
+        return {**os.environ, "BRIDGE": str(self.root / "bridge")}
+
+    def stop(self, before, op, *args, env, key="a"):
+        env = {**env, "STOP": str(before)}
+        self.action(op, *args, fail=True, key=key, yard=self.root / "yard", env=env)
+        return self.action("status", key=key)
+
+    def test_interrupted_checker_reuses_frozen_candidate(self):
+        first = executable(self.root / "count", 'echo yes >> "$COUNT"')
+        second = executable(self.root / "value", 'test "$(cat file)" = first')
+        self.start("--fixed", "file", "--check", first, "--check", second)
+        (self.work / "file").write_text("first")
         count = self.root / "count.txt"
-        env = {
-            **os.environ,
-            "COUNT": str(count),
-            "BRIDGE": str(self.root / "bridge"),
-            "STOP": str(second),
-        }
-        self.action("finish", "ready", fail=True, yard=self.root / "yard", env=env)
-        frozen = self.action("status")
+        env = {**self.bridge(), "COUNT": str(count)}
+        frozen = self.stop(second, "finish", "ready", env=env)
         self.assertEqual(frozen["status"], "checking")
         self.assertFalse(frozen["terminal"])
-        self.assertEqual([c["result"] for c in frozen["checks"]], ["passed", None])
+        self.assertEqual(results(frozen), ["passed", None])
         (self.work / "file").write_text("later")
         self.action("finish", "report", fail=True)
         self.action("clean", fail=True)
+        self.assertEqual(self.action("status"), frozen)
         result = self.action("retry", env=env)
         self.assertTrue(result["terminal"])
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["candidate"], frozen["candidate"])
-        self.assertEqual(count.read_text(), "yes\n")
+        # Every check started over on the frozen bytes. The terminal record
+        # is then returned without executing anything.
+        self.assertEqual(count.read_text(), "yes\nyes\n")
+        self.assertEqual(self.action("retry", env=env), result)
+        self.assertEqual(self.action("finish", "ready", env=env), result)
+        self.assertEqual(count.read_text(), "yes\nyes\n")
 
         # Another try that stops at the same boundary can be abandoned,
         # preserving the candidate and completed evidence.
         self.start("--fixed", "file", "--check", first, "--check", second, key="b")
-        self.action("finish", "ready", fail=True, key="b", yard=self.root / "yard", env=env)
+        self.stop(second, "finish", "ready", key="b", env=env)
         stopped = self.action("abandon", key="b")
         self.assertTrue(stopped["terminal"])
         self.assertEqual(stopped["status"], "unverified")
-        self.assertEqual([c["result"] for c in stopped["checks"]], ["passed", "interrupted"])
+        self.assertEqual(results(stopped), ["passed", "interrupted"])
         self.assertEqual(self.action("retry", key="b"), stopped)
+
+    def opposites(self):
+        # No single environment satisfies both of these checkers.
+        first = executable(self.root / "in-a", 'test "$HOST" = A')
+        second = executable(self.root / "in-b", 'test "$HOST" = B')
+        env = self.bridge()
+        flags = ("--fixed", "file", "--check", first, "--check", second)
+        return first, second, flags, {**env, "HOST": "A"}, {**env, "HOST": "B"}
+
+    def test_interrupted_checks_restart_in_one_environment(self):
+        first, second, flags, a, b = self.opposites()
+        seed = json.loads(self.cli("seed", self.store, self.runs, self.base))
+        continuations = {
+            "retry": ("retry", (), b""),
+            "ready": ("finish", ("ready",), b""),
+            "json": ("finish", (), b'{"kind":"ready"}'),
+        }
+        for key, (op, args, data) in continuations.items():
+            with self.subTest(continuation=key):
+                self.start(*flags, key=key)
+                (self.runs / key / "work/file").write_text(key)
+                partial = self.stop(second, "finish", "ready", key=key, env=a)
+                self.assertEqual(results(partial), ["passed", None])
+                # A pass recorded in A never combines with a pass seen in B.
+                mixed = self.action(op, *args, key=key, data=data, env=b)
+                self.assertEqual(results(mixed), ["failed", "passed"])
+                self.assertEqual(mixed["status"], "failed")
+                self.assertEqual(mixed["candidate"], partial["candidate"])
+                self.assertEqual(
+                    [(c["program"], c["sha256"]) for c in mixed["checks"]],
+                    [(c["program"], c["sha256"]) for c in partial["checks"]],
+                )
+                self.assertEqual(self.action(op, *args, key=key, data=data, env=a), mixed)
+                self.action("adopt", seed["id"], key=key, fail=True)
+        self.assertEqual(json.loads(self.cli("current", self.store, self.runs)), seed)
+
+    def test_repeated_interruption_discards_earlier_results(self):
+        first, second, flags, a, b = self.opposites()
+        for key in ("a", "b"):
+            self.start(*flags, key=key)
+            partial = self.stop(second, "finish", "ready", key=key, env=a)
+            self.assertEqual(results(partial), ["passed", None])
+            # Stopped before its first check, a retry holds no observation.
+            again = self.stop(first, "retry", key=key, env=b)
+            self.assertEqual((again["status"], results(again)), ("checking", [None, None]))
+        # Stopped later, it holds only its own.
+        later = self.stop(second, "finish", "ready", env=b)
+        self.assertEqual((later["status"], results(later)), ("checking", ["failed", None]))
+        final = self.action("retry", env=a)
+        self.assertEqual((final["status"], results(final)), ("failed", ["passed", "failed"]))
+        stopped = self.action("abandon", key="b")
+        self.assertEqual((stopped["status"], results(stopped)), ("unverified", ["interrupted"] * 2))
+        self.assertEqual(self.action("retry", key="b", env=a), stopped)
+
+    def test_restarted_checks_keep_their_pins(self):
+        first = executable(self.root / "one", "exit 0")
+        second = executable(self.root / "two", "exit 0")
+        self.start("--fixed", "file", "--check", first, "--check", second)
+        frozen = self.stop(second, "finish", "ready", env=self.bridge())
+        self.assertEqual(results(frozen), ["passed", None])
+        # A checker replaced after its recorded pass cannot pass again.
+        executable(first, "true")
+        result = self.action("retry")
+        self.assertEqual(results(result), ["unavailable", "passed"])
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["checks"][0]["sha256"], frozen["checks"][0]["sha256"])
 
     def test_interrupted_without_checkpoint_requires_discard(self):
         self.start()

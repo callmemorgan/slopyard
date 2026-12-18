@@ -59,7 +59,7 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 | `resume` | `FROM_ATTEMPT` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
 | `finish` | one JSON answer on stdin, or the arguments below | Record an answer, reconstruct any candidate and run its checks. |
 | `status` | none | Read the latest complete attempt record without waiting for an in-progress check. This looks up historical evidence in RUNS. It does not reverify the store. |
-| `retry` | none | Continue an interrupted preparation or check from its durable state. Return an existing working or terminal record unchanged. |
+| `retry` | none | Retry preparation or run the entire suite again on the frozen candidate. Return an existing working or terminal record unchanged. |
 | `abandon` | none | End a stranded preparation as interrupted, or record outstanding checks as interrupted. Preserve any frozen candidate. |
 | `recheck` | `FROM_ATTEMPT [--check PROGRAM]...` | Verify a completed candidate in a **new** attempt. Reuse the previous pins, or explicitly supply a new complete set of checks. |
 | `clean` | `[--discard]` | Remove a terminal attempt's work and check directories. An interrupted attempt with no checkpoint requires `--discard`. |
@@ -119,8 +119,9 @@ The [Slop exercise](../tests/slop-attempts.sh) checks two edits to the overlap c
 ## Recovery rules
 
 - Use `status` after a lost reply. The runner serializes mutations of a single attempt. Concurrent status queries can observe either complete record around a state change.
-- Repeating the same finish returns the recorded result, including after cleanup. Path order is immaterial. Changing the kind, note, output set or deletion set is a conflict. Edits after submission cannot change the candidate. Use a new attempt for a different answer.
-- A runner that died in `preparing` or `checking` can continue with `retry`. Preparation reconstructs only an unissued workspace. Checking continues from immutable candidate bytes and skips completed checks. Use `abandon` to close a stranded transition. It does not cancel a running process.
+- Repeating the same finish on a terminal attempt returns the recorded result, including after cleanup. Path order is immaterial. Changing the kind, note, output set or deletion set is a conflict. Edits after submission cannot change the candidate. Use a new attempt for a different answer.
+- For `preparing`, `retry` reconstructs only an unissued workspace. For `checking`, both `retry` and a matching `finish` clear partial results before running the complete suite on the original frozen candidate with its original checker pins. This prevents a pass assembled across different invocations. Keep external inputs stable throughout a run.
+- To retain partial observations for diagnosis, use `abandon` before retrying. It closes a stranded transition and marks outstanding checks interrupted. It does not cancel a running process. Use a new `recheck` attempt to verify the candidate afterward.
 - Checkers must be safe to repeat. If a check ran and its result was lost before persistence, it may run again. Keep deployment and irreversible actions out of checks.
 - A terminal check result stays fixed. Use `recheck` for another observation, even after cleanup. A new checker list replaces the previous one for that observation alone. Compare the actual checker digests when evaluating evidence.
 - Clean only when the worker and its descendants have stopped. Cleanup removes scratch data, including unselected edits and writes after the last checkpoint. Yard refuses to clean an open attempt or one with a missing recorded candidate or checkpoint.

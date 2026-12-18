@@ -168,26 +168,31 @@ fn check_one(loc:Location,candidate program digest:Bytes)->Result[Bytes,Bytes] =
   Ok(result[0..result.len-1])
 }
 
-fn checks(loc:Location,state:State)->Result[State,Bytes] = {
-  let p=state.plan
-  let mut current=state
+// An interruption can move verification into a different environment.
+// Freeze the candidate and clear prior results before the first check.
+// Even a second interruption must leave only this run's observations.
+fn checks(loc:Location,p:Plan,checkpoint_id recovery_note:Bytes,a:Answer,id:Bytes)->Result[State,Bytes] = {
+  let results=strings()
+  let mut current=State(p,checkpoint_id,recovery_note,a,verdict(p,results),id,results)
+  persist(current)?
   for i in 0..map_len(p.checks) {
-    if text_length(state.results,i)==0 {
-      let value=check_one(loc,state.candidate,map_key(p.checks,i),text_get(p.pins,i))?
-      text_set(state.results,i,value)
-      current=State(p,state.checkpoint,state.recovery_note,state.answer,verdict(p,state.results),state.candidate,state.results)
-      persist(current)?
-    }
+    let value=check_one(loc,id,map_key(p.checks,i),text_get(p.pins,i))?
+    text_set(results,i,value)
+    current=State(p,checkpoint_id,recovery_note,a,verdict(p,results),id,results)
+    persist(current)?
   }
   Ok(current)
 }
+
+fn restart_checks(loc:Location,state:State)->Result[State,Bytes] =
+  checks(loc,state.plan,state.checkpoint,state.recovery_note,state.answer,state.candidate)
 
 fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   let p=state.plan
   let a=answer(p)?
   if state.status!="working" {
     if !same_answer(a,state.answer) { return Err("conflicting result for attempt") }
-    if state.status=="checking" { return checks(loc,state) }
+    if state.status=="checking" { return restart_checks(loc,state) }
     return Ok(state)
   }
   if a.kind!="ready" {
@@ -202,12 +207,7 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   let updates=paths(a.outputs)
   let removals=paths(a.deletions)
   let id=project(loc.store,loc.work,p.base,updates,removals)?
-  let results=strings()
-  let proposed=State(p,state.checkpoint,state.recovery_note,a,verdict(p,results),id,results)
-  // Freeze the exact answer before launching any verifier. A retry can
-  // continue this candidate even after the original workspace disappears.
-  persist(proposed)?
-  checks(loc,proposed)
+  checks(loc,p,state.checkpoint,state.recovery_note,a,id)
 }
 
 // A new check is a new observation. It cannot revise the original result
@@ -229,9 +229,7 @@ fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
   }
   if map_len(programs)==0 { return Err("recheck requires a verifier") }
   let next=Plan(key,p.job,p.base,previous,"","",p.fixed,p.allowed,programs,pins)
-  let frozen=State(next,"","",prior.answer,"checking",prior.candidate,strings())
-  persist(frozen)?
-  checks(loc,frozen)
+  checks(loc,next,"","",prior.answer,prior.candidate)
 }
 
 // Build a new attempt entirely from stored bytes. Reuse the source's
@@ -254,9 +252,7 @@ fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
   let next=Plan(key,job,base,previous,"",op,false,p.allowed,p.checks,p.pins)
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
-  let frozen=State(next,"","",a,"checking",change.id,strings())
-  persist(frozen)?
-  checks(loc,frozen)
+  checks(loc,next,"","",a,change.id)
 }
 
 // Treat an external delta as data. The runner supplies its exact grant.
@@ -336,7 +332,7 @@ fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
   if op=="abandon" { return abandon(state) }
   if op=="retry" {
     if state.status=="preparing" { return materialize(loc,state,true) }
-    if state.status=="checking" { return checks(loc,state) }
+    if state.status=="checking" { return restart_checks(loc,state) }
     return Ok(state)
   }
   if state.status=="preparing" { return Err("retry the interrupted start or resume") }
