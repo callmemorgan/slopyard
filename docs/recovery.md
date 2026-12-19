@@ -6,6 +6,9 @@ The project can carry the full Slop source in its own store. The machine
 supplies trusted Yard binaries, a compatible host toolchain and the check
 programs it is willing to run.
 
+For repeated backups, see [incremental transfer and retention](incremental.md).
+Both layouts use the same generation IDs, verification and restore commands.
+
 ## Save one generation
 
 Stop the scheduler, all workers and every writer to either root. This
@@ -42,9 +45,12 @@ The vault can be an existing directory or a new directory under an
 existing parent. Keep it outside both roots. The format needs a Linux
 filesystem with regular directory sync and atomic no-replace rename.
 Use real directories without symlinks and make writable temporary space
-available for Slop's local subprocess input. A successful backup creates
+available for Slop's local subprocess input. A default backup creates
 a separate full copy at `VAULT/GENERATION`. The backup cost therefore
 includes all reachable bytes, even when only one attempt changed.
+Add `--incremental` with a separate vault to reuse verified objects.
+Use `yard transfer FULL_VAULT GENERATION NEW_VAULT` to start from a
+full backup without accessing a running worker.
 
 ## Restore in a new location
 
@@ -82,6 +88,7 @@ Provision all check programs explicitly before executing them.
 | Operation | Type | Status |
 | --- | --- | --- |
 | `backup` | `backup.v1` | `created` or `existing` after revalidation |
+| `backup --incremental` or `transfer` | `backup.v1` | `created`, `existing` or `planned` with [object counts](incremental.md#read-a-transfer-receipt) |
 | `verify-backup` | `backup.v1` | `verified` |
 | `restore-runner` | `restore.v1` | `restored` |
 
@@ -123,6 +130,8 @@ from `VAULT/GENERATION/store` or a checkpoint from
 `VAULT/GENERATION/runs/.checkpoints` without a compiler or a healthy
 runner history. Use trusted snapshot IDs. The reader validates that
 individual tree, leaving whole-generation verification to Yard.
+For incremental vaults use `VAULT/.yard-pool-v1/store` and
+`VAULT/.yard-pool-v1/checkpoints` respectively.
 
 ## Bind trusted programs on the new machine
 
@@ -184,7 +193,7 @@ compiler or changes the selected decision. The
 [clean export example](inspection.md#the-yard-project) shows how to prepare
 source from the pinned Slop checkout.
 
-To back up this project, use `./dev backup VAULT [--expect GENERATION]`.
+To back up this project, use `./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]`.
 It requires the compiler source and binds the export to the inspected
 project generation. With a fresh installation and the vault available,
 continue on the restored pair using the trusted helper and local programs.

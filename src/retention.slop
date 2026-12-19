@@ -1,0 +1,149 @@
+// Read-only what-if accounting for a stopped incremental vault. The
+// simulated keep set has no effect on which generations must verify.
+use std.tree.{tree_is,EntryKind}
+use history.{valid_id}
+use inventory.{children,stage}
+use catalog.{first,item,decimal}
+use backup.{read_generation}
+use host.{invoke}
+use attempt_json.{quote}
+
+type Count = {objects:usize,bytes:usize}
+type Reach = {sizes:WordMap,refs:WordMap,held:WordMap}
+
+fn total(a b:usize)->Result[usize,Bytes] = {
+  if b>usize_max()-a { return Err("retention total overflow") }
+  Ok(a+b)
+}
+
+fn physical(vault:Bytes)->Result[Count,Bytes] = {
+  let reply=invoke("yard-io","pool-totals",vault,"","","")?
+  let n=find_byte(reply,0,32)
+  if reply.len<4 || n>=reply.len-1 || reply[reply.len-1]!=10 {
+    return Err("invalid object totals")
+  }
+  Ok(Count(decimal(reply[0..n])?,decimal(reply[n+1..reply.len-1])?))
+}
+
+fn number(dst:Buffer,name:Bytes,value:usize)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_push(dst,58)
+  buf_append(dst,number_text(value))
+}
+
+fn counts(dst:Buffer,name:Bytes,n:Count)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_append(dst,":{\"objects\":")
+  buf_append(dst,number_text(n.objects))
+  number(dst,"bytes",n.bytes)
+  buf_push(dst,125)
+}
+
+fn include(vault id:Bytes,keep:Bool,reach:Reach,dst:Buffer)->Result[Unit,Bytes] = {
+  let g=read_generation(vault,id,word_map())?
+  if g.files!="" { return Err("expected an incremental vault") }
+  let mut bytes=0
+  let mut n=0
+  let mut pos=first()
+  while pos<g.index.len decreases g.index.len-pos {
+    let row=item(g.index,pos)?
+    // Equal file content in private and source stores counts twice.
+    let key=join_bytes(row.kind,row.id)
+    if map_has(reach.sizes,key) && map_get(reach.sizes,key)!=row.size {
+      return Err("object changed while reading generations")
+    }
+    map_put(reach.sizes,key,row.size)
+    map_add(reach.refs,key,1)
+    if keep { map_put(reach.held,key,1) }
+    bytes=total(bytes,row.size)?
+    n=n+1
+    pos=row.next
+  }
+  buf_append(dst,"{\"generation\":")
+  quote(dst,id)
+  buf_append(dst,if keep then ",\"keep\":true" else ",\"keep\":false")
+  number(dst,"objects",n)
+  number(dst,"bytes",bytes)
+  number(dst,"index_bytes",g.index.len)
+  buf_push(dst,125)
+  Ok()
+}
+
+fn summary(dst:Buffer,reach:Reach,pool:Count)->Result[Unit,Bytes] = {
+  let mut bytes=0
+  let mut kept=0
+  let mut shared=0
+  let mut common=0
+  let n=map_len(reach.sizes)
+  let retained=map_len(reach.held)
+  for i in 0..n {
+    let key=map_key(reach.sizes,i)
+    let size=map_get(reach.sizes,key)
+    bytes=total(bytes,size)?
+    if map_has(reach.held,key) { kept=kept+size }
+    if map_get(reach.refs,key)>1 {
+      shared=shared+1
+      common=common+size
+    }
+  }
+  if n>pool.objects || bytes>pool.bytes { return Err("pool changed during retention report") }
+  counts(dst,"pool",pool)
+  counts(dst,"reachable",Count(n,bytes))
+  counts(dst,"shared",Count(shared,common))
+  counts(dst,"unreferenced",Count(pool.objects-n,pool.bytes-bytes))
+  counts(dst,"retained",Count(retained,kept))
+  counts(dst,"newly_unreferenced",Count(n-retained,bytes-kept))
+  Ok()
+}
+
+pub fn retention(vault:Bytes)->Result[Bytes,Bytes] = {
+  let keep=word_map()
+  if (argc()-2)%2!=0 { return Err("expected --keep GENERATION") }
+  for i in 0..(argc()-2)/2 {
+    let id=arg(3+2*i)
+    if arg(2+2*i)!="--keep" || !valid_id(id) || map_has(keep,id) {
+      return Err("expected distinct --keep GENERATION values")
+    }
+    map_put(keep,id,1)
+  }
+  let pool=physical(vault)?
+  let tree=children(vault,false)?
+  let mut stages=0
+  let mut count=0
+  let mut selected=0
+  let reach=Reach(word_map(),word_map(),word_map())
+  let dst=buffer()
+  let problem=buffer()
+  buf_append(dst,"{\"type\":\"retention.v1\",\"generations\":[")
+  for i in 1..tree_len(tree) {
+    let id=tree_name(tree,i)
+    if !tree_is(tree,i,Directory) { return Err("invalid vault entry") }
+    if valid_id(id) then {
+      let held=map_len(keep)==0 || map_has(keep,id)
+      if held { selected=selected+1 }
+      if count>0 { buf_push(dst,44) }
+      // Release parsed manifests and records after each generation.
+      scratch {
+        match include(vault,id,held,reach,dst) {
+          Ok => (),
+          Err(reason) => {
+            buf_append(problem,id)
+            buf_append(problem,": ")
+            buf_append(problem,reason)
+          }
+        }
+      }
+      if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+      count=count+1
+    } else if stage(id,".yard-backup-") then { stages=stages+1 }
+    else if id!=".yard-pool-v1" { return Err("unexpected entry in vault") }
+  }
+  if selected<map_len(keep) { return Err("unknown generation in keep set") }
+  buf_push(dst,93)
+  number(dst,"stages",stages)
+  summary(dst,reach,pool)?
+  buf_append(dst,"}\n")
+  Ok(buf_take_bytes(dst))
+}

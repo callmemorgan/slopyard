@@ -6,7 +6,7 @@ use history.{hex_path,valid_id}
 use host.{invoke}
 use attempt_json.{quote,optional}
 
-fn digest(raw:Bytes)->Result[Bytes,Bytes] = {
+pub fn digest(raw:Bytes)->Result[Bytes,Bytes] = {
   let line=invoke("yard-io","hash","","","",raw)?
   if line.len!=65 || line[64]!=10 || !valid_id(line[0..64]) { return Err("invalid file digest") }
   Ok(line[0..64])

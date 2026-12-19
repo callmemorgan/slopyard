@@ -5,6 +5,7 @@ use host.{invoke}
 use history.{valid_id}
 use inspection.{Mode,Scan,scan}
 use attempt_json.{quote}
+use transfer.{receive,pooled}
 
 fn child(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
 
@@ -16,7 +17,7 @@ fn token(reply:Bytes)->Result[Bytes,Bytes] = {
   Ok(reply[0..32])
 }
 
-fn receipt(g:Scan,status instance:Bytes)->Bytes = {
+fn receipt(g:Scan,status instance details:Bytes)->Bytes = {
   let dst=buffer()
   let restore=instance!=""
   buf_append(dst,if restore then "{\"type\":\"restore.v1\"" else "{\"type\":\"backup.v1\"")
@@ -30,6 +31,7 @@ fn receipt(g:Scan,status instance:Bytes)->Bytes = {
   quote(dst,g.selected)
   buf_append(dst,",\"external_checkers\":")
   buf_append(dst,g.external)
+  buf_append(dst,details)
   if restore {
     buf_append(dst,",\"instance\":")
     quote(dst,instance)
@@ -54,7 +56,7 @@ fn verify_pair(dir expected:Bytes,required:WordMap,backup:Bool)->Result[Scan,Byt
 fn existing(vault:Bytes,g:Scan,required:WordMap)->Result[Bytes,Bytes] = {
   let found=verify_pair(child(vault,g.generation),g.generation,required,true)?
   if found.files!=g.files { return Err("different inventory at generation") }
-  Ok(receipt(g,"existing",""))
+  Ok(receipt(g,"existing","",""))
 }
 
 pub fn backup(store runs vault expected:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
@@ -71,26 +73,48 @@ pub fn backup(store runs vault expected:Bytes,required:WordMap)->Result[Bytes,By
   let result=invoke("yard-io","backup-publish",vault,g.generation,nonce,g.files)?
   if result=="existing\n" { return existing(vault,g,required) }
   if result!="ok\n" { return Err("cannot publish backup") }
-  Ok(receipt(g,"created",""))
+  Ok(receipt(g,"created","",""))
+}
+
+pub fn read_generation(vault id:Bytes,required:WordMap)->Result[Scan,Bytes] = {
+  if !valid_id(id) { return Err("expected generation ID") }
+  let kind=invoke("yard-io","pool-open",vault,id,"","")?
+  if kind=="incremental\n" { return pooled(vault,id,id,required) }
+  if kind!="full\n" { return Err("unknown generation format") }
+  verify_pair(child(vault,id),id,required,true)
+}
+
+pub fn incremental(store runs vault expected:Bytes,required:WordMap,plan:Bool)->Result[Bytes,Bytes] = {
+  let g=scan(store,runs,required,expected,Incremental)?
+  let progress=receive(g,store,runs,vault,required,plan)?
+  Ok(receipt(g,progress.status,"",progress.details))
+}
+
+pub fn send(source id vault:Bytes,required:WordMap,plan:Bool)->Result[Bytes,Bytes] = {
+  let g=read_generation(source,id,required)?
+  let progress=receive(g,source,"",vault,required,plan)?
+  Ok(receipt(g,progress.status,"",progress.details))
 }
 
 pub fn verify_backup(vault id:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
-  if !valid_id(id) { return Err("expected generation ID") }
-  let g=verify_pair(child(vault,id),id,required,true)?
-  Ok(receipt(g,"verified",""))
+  let g=read_generation(vault,id,required)?
+  Ok(receipt(g,"verified","",""))
 }
 
 pub fn restore_runner(vault id destination:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
-  if !valid_id(id) { return Err("expected generation ID") }
-  let g=verify_pair(child(vault,id),id,required,true)?
+  let g=read_generation(vault,id,required)?
   let dest=trim_slashes(destination)
-  let nonce=token(invoke("yard-io","restore-stage",vault,id,dest,g.files)?)?
+  let op=if g.files=="" then "restore-pool" else "restore-stage"
+  let input=if g.files=="" then g.index else g.files
+  let nonce=token(invoke("yard-io",op,vault,id,dest,input)?)?
   let slash=rfind_byte(dest,dest.len,47)
   let parent=if slash==dest.len then "" else dest[0..slash+1]
   let stage=join_bytes(parent,join_bytes(".yard-restore-",nonce))
   let copy=verify_pair(stage,id,required,false)?
-  if copy.files!=g.files { return Err("restored inventory differs from backup") }
-  let output=receipt(g,"restored",nonce)
+  if copy.index!=g.index || (g.files!="" && copy.files!=g.files) {
+    return Err("restored inventory differs from backup")
+  }
+  let output=receipt(g,"restored",nonce,"")
   let result=invoke("yard-io","restore-publish",dest,nonce,"",output)?
   if result!="ok\n" { return Err("cannot publish restored runner") }
   Ok(output)

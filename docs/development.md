@@ -26,7 +26,8 @@ On a stopped runner, `./dev inspect` verifies the source, attempts, checkpoints
 and decisions. A fresh seed includes only the project. Follow the
 [compiler recovery instructions](inspection.md#the-yard-project) to include
 the source of Slop in this store. `./dev backup VAULT` requires this source
-before exporting a generation. See [backing up a runner](recovery.md)
+before exporting a generation. Add `--incremental` with a separate vault to
+[reuse previously copied objects](incremental.md). See [backing up a runner](recovery.md)
 for verifying the copy, restoring it and using `./dev --runner DIR` to
 continue with trusted local checkers.
 
@@ -62,7 +63,8 @@ Each submitted candidate gets two clean restores. The runner pins the
 checkout's [snapshot checks](../tests/check-snapshots) and
 [agent checks](../tests/check-agents) at assignment. Each group has a separate
 30-second verifier deadline. `make check` also runs the longer
-[loss drill](../tests/inspect_loss.py), [backup tests](../tests/backup.py)
+[loss drill](../tests/inspect_loss.py), [backup tests](../tests/backup.py),
+[incremental transfer tests](../tests/incremental.py)
 and [interruption tests](../tests/backup_crash.py) outside those deadlines.
 Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.

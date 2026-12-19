@@ -130,6 +130,10 @@ project_dev backup /trusted/media/vault
 ./yard restore-runner /trusted/media/vault GENERATION /private/new-runner
 ```
 
+To reuse this full backup, run `./yard transfer /trusted/media/vault GENERATION /trusted/media/incremental`.
+For subsequent backups use `project_dev backup /trusted/media/incremental --incremental`.
+Add `--dry-run` to estimate the [missing objects](incremental.md).
+
 Point a trusted copy of the profile at `/private/new-runner`. Run
 `inspect --expect GENERATION` before making changes. Inspection and backup
 work without the mirror or installed checks. To resume a checkpoint with

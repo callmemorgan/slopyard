@@ -361,6 +361,9 @@ class Inspection(ProjectCase):
     def test_project_backup_and_independent_restore(self):
         self.adopt_pin("pin", (self.compiler + "\n").encode())
         vault = self.repo.parent / "vault"
+        pool = self.repo.parent / "incremental vault"
+        self.dev("backup", pool, "--incremental", fail=True)
+        self.assertFalse(pool.exists())
         self.dev("backup", vault, fail=True)
         self.assertFalse(vault.exists())
         self.dev("compiler", "save", self.tree)
@@ -374,6 +377,15 @@ class Inspection(ProjectCase):
         self.assertFalse(vault.exists())
         saved = self.dev("backup", vault, "--expect", before["generation"])
         self.assertEqual(saved["generation"], before["generation"])
+        for flags in (("--incremental", "--incremental"), ("--dry-run",),
+                      ("--incremental", "--expect", "0" * 64)):
+            self.dev("backup", pool, *flags, fail=True)
+        plan = self.dev("backup", pool, "--incremental", "--dry-run")
+        self.assertFalse(pool.exists())
+        copied = self.dev("backup", pool, "--expect", saved["generation"], "--incremental")
+        self.assertEqual(copied["copied_bytes"], plan["missing_bytes"])
+        self.assertGreater(copied["copied_bytes"], 0)
+        self.assertTrue((pool / ".yard-pool-v1/store/snapshots" / self.compiler).is_file())
         self.dev("--runner", vault / saved["generation"], "inspect", fail=True)
         dest = self.repo.parent / "second runner"
         subprocess.check_output([self.repo / "yard", "restore-runner", vault,
@@ -383,6 +395,8 @@ class Inspection(ProjectCase):
             return self.dev("--runner", dest, *args, **kw)
 
         self.assertEqual(worker("inspect"), before)
+        again = worker("backup", pool, "--incremental")
+        self.assertEqual((again["generation"], again["copied_objects"]), (saved["generation"], 0))
         worker("github", "publish", fail=True)
         worker("compiler", "restore", self.repo.parent / "recovered slop")
         resume = worker("resume", "again", "work")

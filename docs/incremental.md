@@ -1,0 +1,143 @@
+# Incremental backups and transfers
+
+Milestone 3b lets a replacement worker answer three questions without
+starting another task. Which objects are missing at the destination?
+Can this copy survive loss of its source? How many bytes would a
+particular set of generations keep reachable?
+
+A generation still describes one [stopped runner](recovery.md) and its
+source store. Each index lists **everything** needed for that generation.
+It never points to the preceding index. A vault holds one copy of each
+object within each storage area. This saves both space and writes when
+a new task changes a single file or takes another checkpoint.
+
+## Start a new vault
+
+Use private, trusted storage. The entire pool is plaintext and contains
+private checkpoints, scratch files and attempt notes. Stop every writer
+to the source roots before starting. Leave them stopped through the
+command. Keep an independent copy of each generation ID you rely on.
+
+```sh
+./yard inspect "$store" "$runs"
+./yard backup "$store" "$runs" "$vault" --incremental --dry-run
+./yard backup "$store" "$runs" "$vault" --incremental --expect "$generation"
+./yard verify-backup "$vault" "$generation"
+```
+
+Set `generation` to the full ID from inspection. Use a new vault path
+under an existing directory, an empty directory, or an existing
+incremental vault. The [filesystem requirements](recovery.md) apply.
+The receiver also needs anonymous temporary files (`O_TMPFILE`) and
+same-filesystem link installation. Supply `--require SNAPSHOT` once
+per required source snapshot. A missing requirement blocks the copy.
+
+For Yard itself, `./dev backup VAULT --incremental` also requires the
+compiler source from the adopted `slop.snapshot`. A configured external
+project can use `./dev --project CONFIG backup VAULT --incremental`.
+Both accept `--expect GENERATION` and `--dry-run`.
+
+## Move an existing generation
+
+```sh
+./yard transfer "$original" "$generation" "$vault" --dry-run
+./yard transfer "$original" "$generation" "$vault"
+./yard verify-backup "$vault" "$generation"
+./yard restore-runner "$vault" "$generation" "$destination"
+./yard inspect "$destination/store" "$destination/runs" --expect "$generation"
+```
+
+`original` can be a [full backup](format.md#backup-format-v1) or another
+incremental vault. Use a disjoint destination. Repeat the transfer for
+each generation to keep. This also works with Git, Slop and the
+original runner absent. A full backup stays readable in place. The two
+vault layouts cannot share a directory. `transfer` accepts repeated
+`--require SNAPSHOT` pairs.
+
+The copy carries no authority to run checks or adopt work. Restore
+installs independent files in a fresh directory, verifies the pair and
+writes a receipt with the [next actions](recovery.md#restore-in-a-new-location).
+A working attempt needs its recorded checkpoint to resume.
+
+## Read a transfer receipt
+
+Both incremental commands return one `backup.v1` line with
+`storage: "incremental-v1"` and the usual generation, decision, snapshot
+and external checker requirements.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `planned` for a dry run, `created` for a new index or `existing` for a verified index already published |
+| `missing_objects` and `missing_bytes` | Payload the receiver lacked during this pass |
+| `copied_objects` and `copied_bytes` | Payload written by this pass, zero for a plan |
+| `reused_objects` and `reused_bytes` | Payload found and verified in the destination |
+| `index_bytes` | Length of the complete canonical index, even when already present |
+
+A dry run creates nothing. It reflects the current destination and makes
+no reservation. A retry after another writer or a partial copy may find
+less work. A repeated backup of an unchanged generation writes **zero
+payload bytes**. It still reads and hashes data to check integrity.
+The counters exclude the index, verification reads, local process I/O
+and filesystem overhead. An empty blob counts as one object.
+
+The unit of reuse is an entire object. A one-line edit can create a new
+source blob, a full snapshot manifest, an attempt record and a decision.
+On a large tree the manifest alone may account for most of the new bytes.
+
+## Retry and recover
+
+Each complete object is hashed while copying, synced and installed
+without replacement under its ID. The writer syncs the object directories
+before publishing an index. It verifies the staged graph independently
+and checks a stopped runner again before publishing by atomic rename.
+A missing or corrupt source, invalid index or mismatched reused object
+fails without a success receipt.
+
+- After interruption, repeat the same command and ID. Complete objects
+  survive even if no index became visible. The interrupted file must be
+  sent again. Hidden `.yard-backup-*` directories can remain.
+- After losing a reply, verify the expected generation or repeat the
+  transfer. A previously published generation must verify before Yard
+  can return `existing`.
+- If stored bytes are corrupt, preserve the damaged vault. Use a verified
+  source and a separate destination. Shared object damage can affect
+  several generations. Keep independent backups on other trusted media.
+- To salvage a known snapshot without Slop, use the [standalone reader](format.md)
+  against `VAULT/.yard-pool-v1/store` or `VAULT/.yard-pool-v1/checkpoints`.
+  It validates that individual snapshot. The pool can also contain
+  incomplete transfers. Only `verify-backup` checks the selected generation.
+
+## Estimate retention
+
+Stop transfers to the vault before taking the report.
+
+```sh
+./yard retention "$vault"
+./yard retention "$vault" --keep "$first" --keep "$second"
+```
+
+The first command models keeping every published generation. The second
+models keeping the named set. Supply distinct published IDs. Both verify
+**all** published indexes and graphs, including generations outside the
+keep set. A damaged generation causes an error. No command deletes,
+repairs or expires anything.
+
+`retention.v1` lists each generation in ID order with its keep flag,
+payload counts and index length. `stages` counts unpublished directories.
+Each of these groups reports `objects` and `bytes`, counting each
+distinct scoped object once.
+
+| Group | Included objects |
+| --- | --- |
+| `pool` | All files in the six payload areas |
+| `reachable` | Named by at least one published generation |
+| `shared` | Named by two or more published generations |
+| `unreferenced` | Present in the pool, outside every published generation |
+| `retained` | Named by at least one generation in the keep set |
+| `newly_unreferenced` | Reachable now, outside the modeled keep set |
+
+File lengths exclude indexes, staging files, directories and filesystem
+allocation. Unreferenced files are counted by length. They receive no
+integrity verdict until a transfer tries to reuse them. A reader or an
+interrupted writer may still need these bytes. Reclamation would require
+coordination with both. Retention reports grant no permission to delete.

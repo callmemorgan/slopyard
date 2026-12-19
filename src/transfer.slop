@@ -1,0 +1,102 @@
+// A local receiver reports which objects it needed. Bytes read for
+// validation, the index and temporary files are outside payload counts.
+use std.io.{read}
+use host.{invoke}
+use catalog.{decimal,child}
+use inspection.{Scan,indexed,Mode,scan}
+
+type Progress = {token:Bytes,missing:usize,bytes:usize,reused:usize,saved:usize}
+pub type Status = {status:Bytes,details:Bytes}
+
+fn response(raw:Bytes)->Result[Progress,Bytes] = {
+  if raw.len==0 || raw[raw.len-1]!=10 { return Err("missing transfer counts") }
+  let split=find_byte(raw,0,32)
+  if split==raw.len { return Err("missing transfer token") }
+  let key=raw[0..split]
+  if key!="existing" && key!="planned" {
+    if key.len!=32 { return Err("invalid transfer token") }
+    for i in 0..32 {
+      if !contains("0123456789abcdef",key[i]) { return Err("invalid transfer token") }
+    }
+  }
+  let mut counts=Vec[usize]()
+  let mut pos=split+1
+  for i in 0..4 {
+    let end=if i==3 then raw.len-1 else find_byte(raw,pos,32)
+    if end>=raw.len || end<=pos { return Err("invalid transfer counts") }
+    counts.push(decimal(raw[pos..end])?)
+    pos=end+1
+  }
+  Ok(Progress(key,counts[0],counts[1],counts[2],counts[3]))
+}
+
+fn details(g:Scan,p:Progress,plan:Bool)->Bytes = {
+  let dst=buffer()
+  buf_append(dst,",\"storage\":\"incremental-v1\",\"missing_objects\":")
+  buf_append(dst,number_text(p.missing))
+  buf_append(dst,",\"missing_bytes\":")
+  buf_append(dst,number_text(p.bytes))
+  buf_append(dst,",\"copied_objects\":")
+  buf_append(dst,number_text(if plan then 0 else p.missing))
+  buf_append(dst,",\"copied_bytes\":")
+  buf_append(dst,number_text(if plan then 0 else p.bytes))
+  buf_append(dst,",\"reused_objects\":")
+  buf_append(dst,number_text(p.reused))
+  buf_append(dst,",\"reused_bytes\":")
+  buf_append(dst,number_text(p.saved))
+  buf_append(dst,",\"index_bytes\":")
+  buf_append(dst,number_text(g.index.len))
+  buf_take_bytes(dst)
+}
+
+// Validate the directory before reading. The index can exceed the reply
+// limit of a subprocess. Bind the bytes to a fresh descriptor afterwards.
+pub fn pooled(vault name id:Bytes,required:WordMap)->Result[Scan,Bytes] = {
+  let path=child(child(vault,name),"index")
+  match read(path) {
+    Ok(data) => {
+      let result=invoke("yard-io","pool-check",vault,name,"",data)?
+      if result!="ok\n" { return Err("cannot verify incremental layout") }
+      indexed(vault,id,data,required)
+    },
+    Err(error) => Err("cannot read transfer index")
+  }
+}
+
+fn verify_copy(vault name:Bytes,g:Scan,required:WordMap)->Result[Unit,Bytes] = {
+  let format=invoke("yard-io","pool-open",vault,name,"","")?
+  if format!="incremental\n" { return Err("expected an incremental index") }
+  let stored=pooled(vault,name,g.generation,required)?
+  if stored.index!=g.index { return Err("different index at generation") }
+  Ok()
+}
+
+// Both an immutable generation and a drained runner can supply the
+// objects. The latter requires a second observation before publication.
+pub fn receive(g:Scan,source runs vault:Bytes,required:WordMap,plan:Bool)->Result[Status,Bytes] = {
+  let runner=runs!=""
+  let op=if runner then (if plan then "pool-plan" else "pool-stage")
+    else (if plan then "pool-preview" else "pool-send")
+  let second=if runner then runs else g.generation
+  let p=response(invoke("yard-io",op,source,second,vault,g.index)?)?
+  let extra=details(g,p,plan)
+  if p.token=="existing" {
+    verify_copy(vault,g.generation,g,required)?
+    return Ok(Status(if plan then "planned" else "existing",extra))
+  }
+  if plan {
+    if p.token!="planned" { return Err("unexpected write during planning") }
+    return Ok(Status("planned",extra))
+  }
+  if p.token=="planned" { return Err("missing incremental stage") }
+  verify_copy(vault,join_bytes(".yard-backup-",p.token),g,required)?
+  if runner {
+    let current=scan(source,runs,required,g.generation,Incremental)?
+    if current.index!=g.index { return Err("source changed during transfer") }
+  }
+  let result=invoke("yard-io","pool-publish",vault,g.generation,p.token,g.index)?
+  if result=="ok\n" { return Ok(Status("created",extra)) }
+  if result!="existing\n" { return Err("cannot publish transfer") }
+  verify_copy(vault,g.generation,g,required)?
+  Ok(Status("existing",extra))
+}

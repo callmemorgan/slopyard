@@ -18,7 +18,7 @@ pub type Inventory = {
   ambiguous:WordMap,source:Contents,checkpoints:Contents,pins:WordMap
 }
 
-fn children(dir:Bytes,with_sizes:Bool)->Result[PathTree,Bytes] = {
+pub fn children(dir:Bytes,with_sizes:Bool)->Result[PathTree,Bytes] = {
   let mut opts=tree_options()
   // Metadata opens child directories to check emptiness even at MaxDepth.
   // Only object directories need sizes. Leave worker trees unopened.
@@ -54,8 +54,7 @@ pub fn runner_layout(runs:Bytes)->Result[Layout,Bytes] = {
 
 // These are the only private scratch directories produced by a restore
 // interrupted while constructing a workspace.
-fn stage(name:Bytes)->Bool = {
-  let prefix=".yard-recover-"
+pub fn stage(name prefix:Bytes)->Bool = {
   if name.len!=prefix.len+32 || !starts_with(name,0,prefix) { return false }
   for i in prefix.len..name.len {
     if !contains("0123456789abcdef",name[i]) { return false }
@@ -72,7 +71,7 @@ pub fn read_attempt(runs key op:Bytes)->Result[Bytes,Bytes] = {
   let mut has_tree=false
   for i in 1..tree_len(t) {
     let name=tree_name(t,i)
-    let disposable=name=="work" || name=="check" || stage(name)
+    let disposable=name=="work" || name=="check" || stage(name,".yard-recover-")
     if !archive && disposable && tree_is(t,i,Directory) then { has_tree=true }
     else if !metadata(name,archive) || !tree_is(t,i,File) {
       return Err("unexpected attempt entry")

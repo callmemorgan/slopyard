@@ -1,0 +1,133 @@
+// A generation lists the exact immutable objects a receiver must have.
+// Names of worker files live inside snapshots. Only an attempt key crosses
+// this interface, and the key never selects a path in the object pool.
+use history.{valid_id}
+use receipt.{valid_alias}
+use store.{Store,local}
+use inventory.{Objects,Inventory,Record}
+use projection.{sorted}
+use generation.{digest}
+
+pub fn magic()->Bytes = "yard-transfer-v1\n"
+pub fn pool(vault:Bytes)->Bytes = join_bytes(vault,"/.yard-pool-v1")
+pub fn child(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
+
+pub type Graph = {head:Bytes,source:Objects,log:Objects,recovery:Objects,
+                  keys:WordMap,records:Store,ids:Strings}
+
+fn group(root name:Bytes)->Objects = Objects(local(child(root,name)),word_map(),word_map())
+
+// Reject noncanonical numbers and overflow before any arithmetic.
+pub fn decimal(value:Bytes)->Result[usize,Bytes] = {
+  if value=="" || (value.len>1 && value[0]==48) { return Err("invalid transfer count") }
+  let mut n=0
+  for i in 0..value.len {
+    let c=widen(value[i])
+    if c<48 || c>57 { return Err("invalid transfer digit") }
+    let digit=c-48
+    if n>(usize_max()-digit)/10 { return Err("transfer count overflow") }
+    n=n*10+digit
+  }
+  Ok(n)
+}
+
+fn add(mut lines:Vec[Bytes],prefix:Bytes,objects:WordMap)->Unit = {
+  for i in 0..map_len(objects) {
+    let id=map_key(objects,i)
+    let tail=join_bytes(" ",number_text(map_get(objects,id)))
+    lines.push(join_bytes(join_bytes(prefix,id),tail))
+  }
+}
+
+// Index versions and logical generation identity evolve independently.
+// State objects include the checksum header, unlike the logical root.
+pub fn encode(info:Inventory,chain:WordMap,in rows:Vec[Record])->Result[Bytes,Bytes] = {
+  let mut lines=Vec[Bytes]()
+  for i in 0..rows.len {
+    let row=rows[i]
+    let prefix=join_bytes(join_bytes("a ",row.key)," ")
+    let suffix=join_bytes(" ",number_text(row.raw.len))
+    lines.push(join_bytes(join_bytes(prefix,digest(row.raw)?),suffix))
+  }
+  add(mut lines,"b ",info.source.blobs)
+  add(mut lines,"c ",info.checkpoints.blobs)
+  add(mut lines,"d ",chain)
+  add(mut lines,"k ",info.checkpoints.snapshots)
+  add(mut lines,"s ",info.source.snapshots)
+  let ordered=sorted(lines)
+  let dst=buffer()
+  buf_append(dst,magic())
+  buf_append(dst,info.generation)
+  buf_push(dst,10)
+  buf_append(dst,info.head)
+  buf_push(dst,10)
+  for i in 0..ordered.len {
+    buf_append(dst,ordered[i])
+    buf_push(dst,10)
+  }
+  Ok(buf_take_bytes(dst))
+}
+
+pub type Item = {kind:Bytes,key:Bytes,id:Bytes,size:usize,next:usize}
+
+pub fn first()->usize = magic().len+130
+
+pub fn item(data:Bytes,pos:usize)->Result[Item,Bytes] = {
+  let end=find_byte(data,pos,10)
+  if end==data.len || end-pos<68 || data[pos+1]!=32 || !contains("abcdks",data[pos]) {
+    return Err("invalid transfer entry")
+  }
+  let kind=data[pos..pos+1]
+  let mut start=pos+2
+  let mut key=""
+  if kind=="a" {
+    let sep=find_byte(data,start,32)
+    if sep>=end { return Err("missing attempt key") }
+    key=data[start..sep]
+    if !valid_alias(key) { return Err("invalid transfer attempt") }
+    start=sep+1
+  }
+  if end-start<66 || data[start+64]!=32 { return Err("truncated transfer entry") }
+  let id=data[start..start+64]
+  if !valid_id(id) { return Err("invalid transfer ID") }
+  let size=decimal(data[start+65..end])?
+  if kind=="a" && size>65536 { return Err("oversized transfer attempt") }
+  Ok(Item(kind,key,id,size,end+1))
+}
+
+// The declared set restricts the graph walker to this generation. It
+// cannot satisfy a missing reference from another generation. The walker
+// recomputes all roots and the complete index before accepting it.
+pub fn decode(vault expected data:Bytes)->Result[Graph,Bytes] = {
+  let start=magic().len
+  if data.len<first() || !starts_with(data,0,magic()) ||
+     data[start..start+64]!=expected || data[start+64]!=10 || data[start+129]!=10 {
+    return Err("unexpected transfer header")
+  }
+  let head=data[start+65..start+129]
+  if !valid_id(head) { return Err("invalid transfer decision") }
+  let root=pool(vault)
+  let source=group(root,"store")
+  let recovery=group(root,"checkpoints")
+  let log=group(root,"decisions")
+  let keys=word_map()
+  let ids=strings()
+  let mut pos=first()
+  while pos<data.len decreases data.len-pos {
+    let row=item(data,pos)?
+    if row.kind=="a" then {
+      let i=map_len(keys)
+      if map_has(keys,row.key) { return Err("duplicate transfer attempt") }
+      map_put(keys,row.key,i)
+      text_set(ids,i,row.id)
+    } else {
+      let area=if row.kind=="b" then source.blobs else if row.kind=="s" then source.manifests
+        else if row.kind=="c" then recovery.blobs else if row.kind=="k" then recovery.manifests
+        else log.blobs
+      if map_has(area,row.id) { return Err("duplicate transfer object") }
+      map_put(area,row.id,row.size)
+    }
+    pos=row.next
+  }
+  Ok(Graph(head,source,log,recovery,keys,local(child(root,"records")),ids))
+}

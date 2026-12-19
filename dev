@@ -28,7 +28,7 @@ USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner 
 ./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
-./dev backup VAULT [--expect GENERATION]  # require adopted compiler source
+./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]
 ./dev start NAME PATH...                  # fixed outputs
 ./dev start NAME --allow PATH [--allow PATH ...]
 ./dev checkpoint NAME [--note TEXT]
@@ -142,15 +142,18 @@ def inspect_project(*args):
 
 def backup_project(vault, *args):
     """Pin the inspected generation and its compiler before any copy."""
-    report = inspect_project(*args)
+    flags = [arg for arg in args if arg in ("--incremental", "--dry-run")]
+    if len(set(flags)) != len(flags) or ("--dry-run" in flags and "--incremental" not in flags):
+        raise SystemExit(USAGE)
+    report = inspect_project(*(arg for arg in args if arg not in flags))
     if not report["complete"]:
         raise SystemExit("dev: incomplete runner, check ./dev inspect")
     if PROJECT:
-        return record("backup", os.path.abspath(vault), "--expect", report["generation"])
+        return record("backup", os.path.abspath(vault), *flags, "--expect", report["generation"])
     project = report["project"]
     if not project["ready"]:
         raise SystemExit(f"dev: {project['reason']}, {project['action']}")
-    return record("backup", os.path.abspath(vault), "--expect", report["generation"],
+    return record("backup", os.path.abspath(vault), *flags, "--expect", report["generation"],
                   "--require", project["compiler"]["snapshot"])
 
 
@@ -534,7 +537,7 @@ def main(op, *args):
         return start(*args)
     if op == "inspect":
         return inspect_project(*args)
-    if op == "backup" and args and args[0] and args[0] != "--expect":
+    if op == "backup" and args and args[0] and not args[0].startswith("--"):
         return backup_project(*args)
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):
         return compiler(*args)

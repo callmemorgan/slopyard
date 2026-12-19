@@ -18,9 +18,12 @@ UNIT = 'read -r value < file\ntest "$value" != bad'
 # after a real backup-stage, before the runner inspects its sources again.
 SHIM = """\
 verb=${STOP%:*} when=${STOP#*:}
+if [ "$1" = pool-stage ] && [ -n "${LIMIT-}" ]; then ulimit -c 0; ulimit -f 64; fi
 if [ "$1" = "$verb" ] && [ "$when" = before ]; then kill -KILL $$; fi
 "$IO" "$@"
-if [ "$1" = backup-stage ] && [ -n "${ADVANCE-}" ]; then "$ADVANCE" >/dev/null; fi
+case "$1" in
+    backup-stage|pool-stage) if [ -n "${ADVANCE-}" ]; then "$ADVANCE" >/dev/null; fi ;;
+esac
 if [ "$1" = "$verb" ] && [ "$when" = after ]; then kill -KILL $$; fi"""
 
 
@@ -119,6 +122,79 @@ class BackupCrash(unittest.TestCase):
                           runs=dest / "runs")
         self.assertTrue(found["complete"])
         self.assertFalse((dest / "runs/w/work").exists())
+
+    def test_partial_pool_writes_are_reused_after_a_failed_copy(self):
+        self.call("backup", self.vault, "--incremental")
+        (self.runs / "w/work/file").write_bytes(b"x" * 200000)
+        self.call("checkpoint", "w")
+        gb = self.call("inspect")["generation"]
+        args = (self.vault, "--incremental", "--expect", gb)
+        initial = self.call("backup", *args, "--dry-run")
+        # Limit only the writer. Its first new record fits, but its copy of
+        # the checkpoint blob dies midway through a real filesystem write.
+        self.stopped("none:after", "backup", self.store, self.runs, *args, LIMIT="yes")
+        self.assertEqual(visible(self.vault), [self.ga])
+        report = json.loads(self.cli("retention", self.vault))
+        self.assertEqual(report["unreferenced"]["objects"], 1)
+        self.assertEqual(report["stages"], 1)
+        dest = self.root / "earlier"
+        self.assert_restored(dest, self.restore(dest))
+        remaining = self.call("backup", *args, "--dry-run")
+        self.assertGreater(remaining["missing_bytes"], 0)
+        self.assertEqual(remaining["missing_bytes"] + report["unreferenced"]["bytes"],
+                         initial["missing_bytes"])
+        resumed = self.call("backup", *args)
+        self.assertEqual(resumed["copied_objects"], initial["missing_objects"] - 1)
+        self.assertEqual(resumed["copied_bytes"], remaining["missing_bytes"])
+        self.assertEqual(json.loads(self.cli("retention", self.vault))["unreferenced"]["objects"], 0)
+        self.assertEqual(visible(self.vault), sorted([self.ga, gb]))
+
+    def test_incremental_publication_and_restore_crash_boundaries(self):
+        args = ("backup", self.store, self.runs, self.vault, "--incremental")
+        for stop in ("pool-stage:after", "pool-publish:before"):
+            self.stopped(stop, *args)
+            self.assertEqual(visible(self.vault), [])
+            plan = json.loads(self.cli(*args, "--dry-run"))
+            self.assertEqual(plan["missing_objects"], 0)
+        self.stopped("pool-publish:after", *args)
+        self.assertEqual(visible(self.vault), [self.ga])
+        archived = tree(self.vault)
+        existing = json.loads(self.cli(*args))
+        self.assertEqual((existing["status"], existing["copied_bytes"]), ("existing", 0))
+        shutil.rmtree(self.site)
+        dest = self.root / "runner"
+        for stop in ("restore-pool:after", "restore-publish:before"):
+            self.stopped(stop, "restore-runner", self.vault, self.ga, dest)
+            self.assertFalse(dest.exists())
+        self.stopped("restore-publish:after", "restore-runner", self.vault, self.ga, dest)
+        self.assert_restored(dest, json.loads((dest / "restore.json").read_bytes()))
+        self.restore(dest, fail=True)
+        self.assertEqual(archived, tree(self.vault))
+
+    def test_pool_rejects_a_changed_source_before_publication(self):
+        extra = self.root / "extra"
+        extra.mkdir()
+        advance = executable(self.root / "advance", '"$YARD" save "$STORE" "$EXTRA"')
+        self.stopped("none:after", "backup", self.store, self.runs, self.vault, "--incremental",
+                     ADVANCE=advance, YARD=YARD, STORE=self.store, EXTRA=extra)
+        self.assertEqual(visible(self.vault), [])
+        self.call("backup", self.vault, "--incremental", "--expect", self.ga, fail=True)
+        moved = self.call("backup", self.vault, "--incremental")
+        self.assertEqual(moved["copied_objects"], 1)  # Only the new standalone manifest.
+        self.assertNotEqual(moved["generation"], self.ga)
+
+    def test_concurrent_incremental_transfers_share_each_scoped_object_once(self):
+        def publish(_):
+            return self.call("backup", self.vault, "--incremental")
+        with ThreadPoolExecutor(4) as workers:
+            replies = list(workers.map(publish, range(4)))
+        self.assertEqual(sorted(r["status"] for r in replies), ["created"] + 3 * ["existing"])
+        self.assertEqual(visible(self.vault), [self.ga])
+        report = json.loads(self.cli("retention", self.vault))
+        self.assertEqual(report["stages"], 0)
+        self.assertEqual(report["pool"], report["reachable"])
+        for field in ("objects", "bytes"):
+            self.assertEqual(sum(r["copied_" + field] for r in replies), report["pool"][field])
 
     def test_loss_drill_restores_previous_generation_and_resumes(self):
         sources = tree(self.site)

@@ -103,3 +103,65 @@ The archived manifest never directs a filesystem walk.
 A [restored runner](recovery.md) has the same two roots. Its outer directory
 holds a local `restore.json` receipt in place of the backup manifest.
 Neither the receipt nor the location enters the logical generation.
+
+## Incremental vault v1
+
+The [incremental receiver](incremental.md) uses the same logical
+generation and the same inclusion rules as the full backup. A vault
+has one pool and any number of published generations.
+
+```text
+VAULT/
+    .yard-pool-v1/
+        store/            blobs/  snapshots/
+        checkpoints/      blobs/  snapshots/
+        decisions/        blobs/  snapshots/
+        records/          blobs/  snapshots/
+    GENERATION/
+        index
+```
+
+Each area has both subdirectories. The `snapshots` directories for
+decisions and records are empty. Object filenames are full lowercase
+SHA-256 digests of the file bytes. Use regular files with a single
+link and real directories. A hidden `.yard-backup-` directory followed
+by 32 lowercase hex digits is an unpublished stage.
+
+The ASCII `index` begins with these three lines. End every line,
+including the last, with LF.
+
+```text
+yard-transfer-v1
+GENERATION
+DECISION
+```
+
+Use full lowercase IDs. Body lines follow in strictly increasing
+unsigned byte order with exactly one ASCII space between fields.
+`SIZE` is a decimal byte length without leading zeros, except `0`.
+
+| Line | Object below `.yard-pool-v1/` |
+| --- | --- |
+| `a KEY ID SIZE` | `records/blobs/ID`, full attempt state including its checksum header |
+| `b ID SIZE` | `store/blobs/ID` |
+| `c ID SIZE` | `checkpoints/blobs/ID` |
+| `d ID SIZE` | `decisions/blobs/ID` |
+| `k ID SIZE` | `checkpoints/snapshots/ID` |
+| `s ID SIZE` | `store/snapshots/ID` |
+
+An attempt key is one to 128 ASCII bytes. Use letters or digits for
+the first byte. Subsequent bytes may also be `.`, `_` or `-`. Include
+one row per attempt and one per distinct object in each other area.
+Identical source and checkpoint bytes retain separate identities in
+storage. Reject malformed entries, repeated keys and duplicate scoped IDs.
+
+Verify sizes, hashes and the full graph using only objects listed in
+this index. Recompute the generation and re-encode the index. Both must
+match exactly. Other objects in the pool can belong to other generations
+or an unfinished transfer. Their presence cannot satisfy an omitted row.
+
+Restore recreates the fixed [full backup directories](#backup-format-v1),
+empty markers and one attempt directory per key. It writes the selected
+decision ID followed by LF to `runs/.adoptions/state`, copies the exact
+record bytes to `runs/KEY/state` and checks the restored graph before
+installation. A reader needs no earlier generation.

@@ -4,13 +4,14 @@ use adoption.{Decision,decision,check_evidence,pointer}
 use attempt.{State,load,terminal,same_answer,same_paths,Evidence}
 use host.{invoke}
 use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,inspect_objects}
-use store.{local}
+use store.{local,get}
+use catalog.{Graph,encode,decode}
 use history.{valid_id}
 use inspection_json.{Report,report}
 use generation.{manifest,pending,external_checkers}
 
-pub type Mode = Inspect | Export | Archive
-pub type Scan = {generation:Bytes,head:Bytes,selected:Bytes,files:Bytes,actions:Bytes,
+pub type Mode = Inspect | Export | Archive | Incremental | Pooled
+pub type Scan = {generation:Bytes,head:Bytes,selected:Bytes,files:Bytes,index:Bytes,actions:Bytes,
                  external:Bytes,summary:Report}
 
 // Keep only immutable values in the index. The original records remain
@@ -165,20 +166,37 @@ fn at_attempt[T](key:Bytes,result:Result[T,Bytes])->Result[T,Bytes] = match resu
 }
 
 pub fn scan(root runs:Bytes,required:WordMap,expected:Bytes,mode:Mode)->Result[Scan,Bytes] = {
-  let mut rows=Vec[Record]()
   let archive=mode==Archive
-  let op=if archive then "archive-head" else if mode==Export then "backup-head" else "inspect"
-  let reader=if archive then "archive-read" else if mode==Export then "backup-read" else "read"
+  let op=if archive then "archive-head" else if mode!=Inspect then "backup-head" else "inspect"
+  let reader=if archive then "archive-read" else if mode!=Inspect then "backup-read" else "read"
   let head=pointer(invoke("yard-run",op,root,runs,"","")?)?
   let layout=runner_layout(runs)?
   if archive && !layout.has_checkpoints { return Err("missing backup checkpoint store") }
   let source=objects(root,false,archive)?
   let log=objects(join_bytes(runs,"/.adoptions"),true,archive)?
-  let chain=word_map()
-  let first=read_decision(log,head,chain)?
   let private_root=join_bytes(runs,"/.checkpoints")
   let recovery=if layout.has_checkpoints then objects(private_root,false,archive)?
     else Objects(local(private_root),word_map(),word_map())
+  let input=Graph(head,source,log,recovery,layout.keys,local(""),strings())
+  graph(input,runs,reader,required,expected,mode)
+}
+
+pub fn indexed(vault expected data:Bytes,required:WordMap)->Result[Scan,Bytes] = {
+  let input=decode(vault,expected,data)?
+  let result=graph(input,"","",required,expected,Pooled)?
+  if result.index!=data { return Err("transfer index differs from verified graph") }
+  Ok(result)
+}
+
+fn graph(input:Graph,runs reader:Bytes,required:WordMap,expected:Bytes,mode:Mode)->Result[Scan,Bytes] = {
+  let mut rows=Vec[Record]()
+  let archive=mode==Archive || mode==Pooled
+  let head=input.head
+  let source=input.source
+  let log=input.log
+  let recovery=input.recovery
+  let chain=word_map()
+  let first=read_decision(log,head,chain)?
   let canonical=buffer()
   buf_append(canonical,"yard-generation-v1\n")
   line(canonical,"decision ",head)
@@ -186,9 +204,10 @@ pub fn scan(root runs:Bytes,required:WordMap,expected:Bytes,mode:Mode)->Result[S
   let pins=word_map()
   let ambiguous=word_map()
   let index=word_map()
-  for i in 0..map_len(layout.keys) {
-    let key=map_key(layout.keys,i)
-    let raw=at_attempt(key,read_attempt(runs,key,reader))?
+  for i in 0..map_len(input.keys) {
+    let key=map_key(input.keys,i)
+    let raw=at_attempt(key,if mode==Pooled then get(input.records,"blob",text_get(input.ids,i))
+                                else read_attempt(runs,key,reader))?
     if raw.len==0 then {
       if mode!=Inspect { return Err(problem(key,"ambiguous marker without a record")) }
       line(canonical,"ambiguous ",key)
@@ -233,10 +252,12 @@ pub fn scan(root runs:Bytes,required:WordMap,expected:Bytes,mode:Mode)->Result[S
   if expected!="" && expected!=hash[0..64] { return Err("unexpected generation") }
   let info=Inventory(hash[0..64],head,first.snapshot,map_len(chain),ambiguous,published,checkpoints,pins)
   if mode==Inspect {
-    return Ok(Scan(info.generation,head,first.snapshot,"","","",report(info,rows,required)))
+    return Ok(Scan(info.generation,head,first.snapshot,"","","","",report(info,rows,required)))
   }
   for i in 0..map_len(required) { require_snapshot(source,map_key(required,i))? }
-  Ok(Scan(info.generation,head,first.snapshot,manifest(info,chain,rows)?,pending(rows),
+  let files=if mode==Incremental || mode==Pooled then "" else manifest(info,chain,rows)?
+  let index_bytes=if mode==Export then "" else encode(info,chain,rows)?
+  Ok(Scan(info.generation,head,first.snapshot,files,index_bytes,pending(rows),
           external_checkers(info),Report("",true)))
 }
 

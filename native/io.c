@@ -84,15 +84,16 @@ static void digest(int in, const char *target, int out, char hex[65])
 /* Files included in a transfer have already been named by Slop's graph
  * walker. A new inode in the destination keeps later runner writes local.
  * A negative destination is the layout check on a verified archive. */
-void yard_member(int parent, const char *name, int dest, uintmax_t size, const char *expected)
+void yard_member(int parent, const char *name, int dest, const char *target,
+                 uintmax_t size, const char *expected)
 {
     struct stat st;
     int in = regular(parent, name, &st);
     if (st.st_nlink != 1 || (uintmax_t)st.st_size != size)
         errx(1, "linked or changed backup member: %s", name);
     if (dest >= 0) {
-        mode_t mode = strlen(name) == 64 ? 0400 : 0600;
-        int out = openat(dest, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+        mode_t mode = strlen(target) == 64 ? 0400 : 0600;
+        int out = openat(dest, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
         if (out < 0)
             err(1, "create backup member %s", name);
         char id[65];
@@ -164,6 +165,32 @@ static void install(int dir, int in, const char *target, const struct stat *file
             err(1, "install %s", id);
     }
     close(tmp);
+}
+
+/* Reuse requires the bytes, length and file identity to check out. A
+ * damaged published object must never be silently replaced. Transfer
+ * sends file contents only if this scoped ID is missing at the receiver. */
+bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_t size,
+                  bool plan, bool existing)
+{
+    struct stat st;
+    if (fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) ||
+        st.st_nlink != 1 || (uintmax_t)st.st_size != size)
+        errx(1, "linked or changed transfer input: %s", name);
+    bool have = dest >= 0 && present(dest, id);
+    if (have) {
+        yard_member(dest, id, -1, NULL, size, id);
+    } else if (existing) {
+        errx(1, "missing published object: %s", id);
+    } else if (!plan) {
+        int in = regular(from, name, &st);
+        if (st.st_nlink != 1 || (uintmax_t)st.st_size != size)
+            errx(1, "linked or changed transfer input: %s", name);
+        char actual[65];
+        install(dest, in, NULL, &st, -1, id, actual);
+        close(in);
+    }
+    return have;
 }
 
 /* Lexical checks for a whole batch run before any object is written. A
@@ -272,6 +299,8 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strncmp(argv[1], "pool-", 5))
+        return yard_pool(argc, argv);
     if (argc >= 2 && (!strncmp(argv[1], "backup-", 7) || !strncmp(argv[1], "restore-", 8)))
         return yard_backup(argc, argv);
     bool initializing = argc == 4 && !strcmp(argv[1], "init");

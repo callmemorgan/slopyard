@@ -10,7 +10,7 @@ CRYPTO_LIBDIR ?= $(shell $(PKG_CONFIG) --variable=libdir libcrypto)
 CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
-.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-backup check-v1 check-git check-dev bootstrap clean FORCE
+.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-backup check-incremental check-v1 check-git check-dev bootstrap clean FORCE
 all: yard yard-io yard-recover yard-run
 
 # Network access is restricted to this explicit opt-in step.
@@ -53,7 +53,7 @@ define link_native
 	mv -Tf "$$stage/$@" "$@"
 endef
 
-yard-io: native/io.c native/backup.c native/backup.h native/recover.c native/dirs.h
+yard-io: native/io.c native/backup.c native/backup.h native/pool.c native/recover.c native/dirs.h
 	$(call link_native,-DYARD_WRITER)
 
 yard-recover: native/recover.c
@@ -95,8 +95,11 @@ check-portable: all
 check-loss: all
 	$(PYTHON) tests/inspect_loss.py
 
-check-backup: all
+check-backup: all check-incremental
 	$(PYTHON) tests/backup.py
+
+check-incremental: all
+	$(PYTHON) tests/incremental.py
 	$(PYTHON) tests/backup_crash.py
 
 # Exercise the same Slop capture code with two implementations of store.

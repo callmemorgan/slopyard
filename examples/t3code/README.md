@@ -88,6 +88,12 @@ profile, checker, Git history and toolchain separately. After a restore,
 change `runner` in a trusted copy of the profile and verify the original
 generation with `project_dev inspect --expect GENERATION` before use.
 
+For repeated captures of a large tree use a private [incremental
+vault](../../docs/incremental.md). Start from a stopped runner with
+`project_dev backup VAULT --incremental --dry-run`. Remove `--dry-run`
+to copy the missing objects. Unchanged files are reused. A one-file
+edit can still require a full new snapshot manifest.
+
 ## Optional GitHub publication
 
 For a fork, point the dedicated mirror's `origin` at your own fork. Start

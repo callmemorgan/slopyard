@@ -9,6 +9,7 @@
 #include <inttypes.h>
 #include <openssl/rand.h>
 #include <stdio.h>
+#include <sys/file.h>
 
 #define MAGIC "yard-backup-v1\n"
 #define HEADER (sizeof(MAGIC) - 1 + 65 * 2)
@@ -58,6 +59,8 @@ static void check_parent(int dir)
     if (fstat(dir, &here))
         err(1, "inspect destination directory");
     if (exists(dir, ".yard-runs-v1") || exists(dir, ".yard-attempt-v1") ||
+        (exists(dir, "index") && exists(dir, "../" POOL)) ||
+        (subdir(dir, "../" POOL, &blobs) && here.st_dev == blobs.st_dev && here.st_ino == blobs.st_ino) ||
         (subdir(dir, "blobs", &blobs) && subdir(dir, "snapshots", &snapshots)) ||
         (exists(dir, "manifest") && subdir(dir, "store", &blobs) && subdir(dir, "runs", &snapshots)) ||
         (subdir(dir, "../blobs", &blobs) && subdir(dir, "../snapshots", &snapshots) &&
@@ -68,7 +71,7 @@ static void check_parent(int dir)
 
 /* All path components, including the vault itself, must be real directories.
  * Reject an overlap before making even the last component. */
-static int vault_dir(const char *path, const char *store, const char *runs)
+int yard_vault(const char *path, const char *store, const char *runs, bool create)
 {
     int dir = find_directory(AT_FDCWD, path);
     if (dir < 0) {
@@ -80,10 +83,15 @@ static int vault_dir(const char *path, const char *store, const char *runs)
         check_location(store, parent, true);
         check_location(runs, parent, true);
         check_parent(fd);
-        dir = make_directory(fd, basename(b));
+        if (exists(fd, POOL))
+            errx(1, "cannot nest vaults in an incremental vault");
+        if (create)
+            dir = make_directory(fd, basename(b));
         close(fd);
         free(a);
         free(b);
+        if (!create)
+            return -1;
     }
     check_location(store, path, false);
     check_location(runs, path, false);
@@ -105,6 +113,8 @@ static int destination(const char *path, const char *vault, const char **leaf)
     if (vault)
         check_location(vault, parent, true);
     check_parent(dir);
+    if (exists(dir, POOL))
+        errx(1, "cannot install a runner inside an incremental vault");
     free(copy);
     if (exists(dir, *leaf))
         errx(1, "restore destination already exists");
@@ -119,7 +129,7 @@ static void stage_name(char *name, const char *token, bool restore)
     strcat(name, token);
 }
 
-static int stage(int parent, bool restore, char *token)
+int yard_stage(int parent, bool restore, char token[33])
 {
     unsigned char bytes[TOKEN / 2];
     if (RAND_bytes(bytes, sizeof bytes) != 1)
@@ -130,7 +140,12 @@ static int stage(int parent, bool restore, char *token)
     stage_name(name, token, restore);
     if (mkdirat(parent, name, 0700) < 0)
         err(1, "create private stage");
-    int fd = directory(parent, name);
+    return directory(parent, name);
+}
+
+static int stage(int parent, bool restore, char *token)
+{
+    int fd = yard_stage(parent, restore, token);
     for (size_t i = 0; i < DIRS; ++i)
         if (mkdirat(fd, layout[i], 0700) < 0)
             err(1, "create %s", layout[i]);
@@ -208,7 +223,7 @@ static void member(char *line, int store, int runs, int out)
             err(1, "create attempt directory");
         to = directory(out, path);
     }
-    yard_member(from, leaf, to, size, end+1);
+    yard_member(from, leaf, to, leaf, size, end+1);
     if (to >= 0) {
         /* The marker sorts before the state. Sync each attempt after its
          * last entry. The shared store directories are synced in bulk. */
@@ -307,6 +322,18 @@ static void prepare(int argc, char **argv, bool restore)
         errx(1, "expected three staging arguments");
     int parent, store, runs;
     char prefix[HEADER], id[65], token[TOKEN+1];
+    if (!strcmp(argv[1], "restore-pool")) {
+        const char *leaf;
+        parent = destination(argv[4], argv[2], &leaf);
+        int vault = directory(AT_FDCWD, argv[2]);
+        int out = stage(parent, true, token);
+        yard_pool_restore(vault, argv[3], out);
+        finish_stage(out);
+        close(vault);
+        close(parent);
+        puts(token);
+        return;
+    }
     header(prefix, id);
     FILE *readback = NULL;
     if (restore) {
@@ -324,7 +351,9 @@ static void prepare(int argc, char **argv, bool restore)
     } else {
         store = directory(AT_FDCWD, argv[2]);
         runs = directory(AT_FDCWD, argv[3]);
-        parent = vault_dir(argv[4], argv[2], argv[3]);
+        parent = yard_vault(argv[4], argv[2], argv[3], true);
+        if (flock(parent, LOCK_SH) < 0 || exists(parent, POOL))
+            errx(1, "use --incremental for an incremental vault");
         if (exists(parent, id)) {
             sync_dir(parent);
             puts("existing");
@@ -370,6 +399,13 @@ static void publish(char **argv, bool restore)
     }
     sync_dir(dir);
     close(dir);
+    bool created = yard_publish(parent, name, leaf, restore);
+    close(parent);
+    puts(created ? "ok" : "existing");
+}
+
+bool yard_publish(int parent, const char *name, const char *leaf, bool restore)
+{
     int rc = renameat2(parent, name, parent, leaf, RENAME_NOREPLACE);
     if (rc && (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP))
         err(1, "publication needs a filesystem supporting RENAME_NOREPLACE");
@@ -380,14 +416,14 @@ static void publish(char **argv, bool restore)
     if (rc)
         remove_private_tree(parent, name, true);
     sync_dir(parent);
-    close(parent);
-    puts(rc ? "existing" : "ok");
+    return !rc;
 }
 
 int yard_backup(int argc, char **argv)
 {
     umask(0077);
-    if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage"))
+    if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage") ||
+        !strcmp(argv[1], "restore-pool"))
         prepare(argc, argv, argv[1][0] == 'r');
     else if (argc == 3 && !strcmp(argv[1], "backup-check")) {
         char prefix[HEADER], id[65];

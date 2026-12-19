@@ -288,6 +288,13 @@ class ExternalProject(unittest.TestCase):
         archive = self.tmp / "vault"
         saved = self.dev("backup", archive)
         self.assertEqual(saved["generation"], report["generation"])
+        dest = self.tmp / "shared"
+        plan = self.dev("backup", dest, "--dry-run", "--incremental")
+        self.assertFalse(dest.exists())
+        copied = self.dev("backup", dest, "--incremental")
+        self.assertEqual((copied["generation"], copied["copied_bytes"]),
+                         (report["generation"], plan["missing_bytes"]))
+        self.assertEqual(self.dev("backup", dest, "--incremental")["copied_bytes"], 0)
         self.write_config(self.config, runner=str(archive / saved["generation"]))
         self.dev("current", fail=True)  # never run directly from an archive
 

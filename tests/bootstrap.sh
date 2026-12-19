@@ -139,10 +139,16 @@ vault=$tmp/vault
 saved=$("$project/yard" backup "$store" "$runs" "$vault" --require "$slop_id" --require "$yard_id")
 [[ $saved =~ \"generation\":\"([0-9a-f]{64})\" ]] || fail "missing generation receipt"
 generation=${BASH_REMATCH[1]}
+pool=$tmp/incremental
+"$project/yard" transfer "$vault" "$generation" "$pool" --require "$slop_id" > /dev/null
+repeat=$("$project/yard" backup "$store" "$runs" "$pool" --incremental --expect "$generation")
+[[ $repeat == *'"copied_bytes":0,'* ]] || fail "repeated transfer copied payload"
 rm -rf -- "$store" "$runs"
+rm -rf -- "$vault"
+vault=$pool
 mv "$tmp/check-result" "$tmp/relocated check"
-"$project/yard-recover" restore "$vault/$generation/store" "$slop_id" "$restored_slop"
-"$project/yard-recover" restore "$vault/$generation/store" "$yard_id" "$restored_yard"
+"$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$slop_id" "$restored_slop"
+"$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$yard_id" "$restored_yard"
 compare_trees slop "$pristine_slop" "$restored_slop"
 compare_trees yard "$pristine_yard" "$restored_yard"
 make -C "$restored_slop" check

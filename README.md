@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Incremental backups](docs/incremental.md) copy missing objects into a private vault. Retry a transfer after interruption, restore any generation independently and model which objects a set of generations would retain.
 - [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
 - [Offline recovery](docs/recovery.md) exports a stopped runner and its store as a verified generation. Restore both together on a fresh machine and give a new attempt trusted checker paths with `--rebind`. The project helper also saves and restores the compiler source pinned by the adopted project.
 - [Recovery inspection](docs/inspection.md) checks the full history of a stopped runner and its source store. `yard inspect` identifies the generation and verifies the referenced bytes. `./dev inspect` also checks whether the store contains the compiler source pinned by the adopted Yard tree.
@@ -92,7 +93,9 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION` | Decision selecting the passed candidate, conditional on the previous decision ID |
 | `yard history STORE RUNS [DECISION]` | Up to 32 decisions, newest first, one JSON object per line |
 | `yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]` | A verified [recovery inventory](docs/inspection.md) for a stopped runner. Exit 2 includes a report explaining incomplete coverage. |
-| `yard backup STORE RUNS VAULT [--require SNAPSHOT]... [--expect GENERATION]` | A receipt for a new or previously verified generation |
+| `yard backup STORE RUNS VAULT [--incremental [--dry-run]] [--require SNAPSHOT]... [--expect GENERATION]` | A verified generation receipt or a read-only incremental plan |
+| `yard transfer SOURCE_VAULT GENERATION VAULT [--dry-run] [--require SNAPSHOT]...` | Payload copied and reused, or a plan to copy a full or incremental generation |
+| `yard retention VAULT [--keep GENERATION]...` | Read-only reachability and byte counts for an incremental vault |
 | `yard verify-backup VAULT GENERATION [--require SNAPSHOT]...` | A receipt after checking the exact archive layout, history and bytes |
 | `yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...` | A new local runner and its recovery receipt |
 
@@ -151,13 +154,23 @@ Keep the generation ID separately. Restore always requires a new
 destination. See [recovery rules and examples](docs/recovery.md) for
 interruption handling, checker relocation and recovery of this project.
 
+For frequent backups, transfer the generation into a separate
+[incremental vault](docs/incremental.md) and repeat the backup. With
+unchanged inputs the second command reports `"copied_bytes":0`.
+
+```sh
+./yard transfer "$demo/vault" "$generation" "$demo/incremental"
+./yard backup "$demo/store" "$demo/runs" "$demo/incremental" --incremental
+./yard retention "$demo/incremental" --keep "$generation"
+```
+
 ## Rebuild the pair
 
 ```sh
 make bootstrap
 ```
 
-This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It backs up a checkpointed task and removes the original test runner and store. The independent reader restores each tree from the backup. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier.
+This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It transfers a full backup to an incremental vault, confirms zero payload bytes on retry and removes the original test runner, store and full backup. The independent reader restores both projects directly from the pool. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier.
 
 The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 
@@ -168,6 +181,7 @@ Run `make check-v1` from a checkout containing the original Yard commit to exerc
 - The [Slop CLI](src/yard.slop) delegates runner policy and receipts to [handoff](src/handoff.slop). [Workspace](src/workspace.slop) traverses inputs. [History](src/history.slop) encodes manifests and compares their sorted entries.
 - The [store](src/store.slop) handles immutable objects. The [file bridge](src/files.slop) schedules up to eight [native writers](native/io.c) at a time. Slop records their results in path order.
 - The [generation planner](src/generation.slop) selects durable files from the verified graph. [Backup and restore](src/backup.slop) check each copy before the [native bridge](native/backup.c) publishes it.
+- The [transfer index](src/catalog.slop) names each scoped object. The [receiver](native/pool.c) installs missing bytes. [Retention](src/retention.slop) accounts for the union of verified generations.
 - The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses the same decoder to check the manifest and referenced blobs before installation.
 - The [Slop runner](src/runner.slop) controls attempts and [selects outputs](src/projection.slop). The native helpers provide [durable file operations](native/session.c) and [verifier execution](native/check.c).
 

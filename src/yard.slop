@@ -7,7 +7,8 @@ use runner.{run,locked,runner_op}
 use adoption.{decision_op,decide,decide_locked}
 use inspection.{inspect}
 use inspection_json.{Report}
-use backup.{backup,verify_backup,restore_runner}
+use backup.{backup,incremental,send,verify_backup,restore_runner}
+use retention.{retention}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -38,7 +39,9 @@ fn usage()->Bytes = {
   buf_append(dst,"yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION\n")
   buf_append(dst,"yard history STORE RUNS [DECISION]\n")
   buf_append(dst,"yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]\n")
-  buf_append(dst,"yard backup STORE RUNS VAULT [--require SNAPSHOT]... [--expect GENERATION]\n")
+  buf_append(dst,"yard backup STORE RUNS VAULT [--incremental [--dry-run]] [--require SNAPSHOT]... [--expect GENERATION]\n")
+  buf_append(dst,"yard transfer SOURCE_VAULT GENERATION VAULT [--dry-run] [--require SNAPSHOT]...\n")
+  buf_append(dst,"yard retention VAULT [--keep GENERATION]...\n")
   buf_append(dst,"yard verify-backup VAULT GENERATION [--require SNAPSHOT]...\n")
   buf_append(dst,"yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...\n")
   buf_take_bytes(dst)
@@ -49,7 +52,8 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
   if decision_op(op) { return decide() }
-  if op=="backup" || op=="verify-backup" || op=="restore-runner" { return transfer(op) }
+  if op=="retention" { return retention(arg(1)) }
+  if op=="backup" || op=="transfer" || op=="verify-backup" || op=="restore-runner" { return transfer(op) }
   if op=="__adoption" { return decide_locked() }
   if runner_op(op) { return run() }
   if op=="__attempt" { return locked() }
@@ -90,35 +94,49 @@ fn command()->Result[Bytes,Bytes] = {
   Err(usage())
 }
 
-fn options(first:usize,required:WordMap,expect:Bool)->Result[Bytes,Bytes] = {
-  if argc()<first || (argc()-first)%2!=0 { return Err(usage()) }
+type Options = {expected:Bytes,incremental:Bool,plan:Bool}
+
+fn options(first:usize,required:WordMap,op:Bytes)->Result[Options,Bytes] = {
+  if argc()<first { return Err(usage()) }
   for i in 1..first { if arg(i)=="" { return Err(usage()) } }
   let mut expected=""
+  let mut shared=op=="transfer"
+  let mut plan=false
   let mut i=first
   while i<argc() decreases argc()-i {
-    let id=arg(i+1)
-    if !valid_id(id) { return Err("expected a full lowercase ID") }
-    if expect && arg(i)=="--expect" && expected=="" then { expected=id }
-    else if arg(i)=="--require" then map_put(required,id,1)
-    else { return Err(usage()) }
-    i=i+2
+    let flag=arg(i)
+    if op=="backup" && flag=="--incremental" && !shared then { shared=true }
+    else if flag=="--dry-run" && !plan then { plan=true }
+    else {
+      if i+1>=argc() { return Err(usage()) }
+      let id=arg(i+1)
+      if !valid_id(id) { return Err("expected a full lowercase ID") }
+      if (op=="backup" || op=="inspect") && flag=="--expect" && expected=="" then { expected=id }
+      else if flag=="--require" then map_put(required,id,1)
+      else { return Err(usage()) }
+      i=i+1
+    }
+    i=i+1
   }
-  Ok(expected)
+  if plan && !shared { return Err("dry-run requires an incremental transfer") }
+  Ok(Options(expected,shared,plan))
 }
 
 fn transfer(op:Bytes)->Result[Bytes,Bytes] = {
   let required=word_map()
   let first=if op=="verify-backup" then 3 else 4
-  let expected=options(first,required,op=="backup")?
-  if op=="backup" { return backup(arg(1),arg(2),arg(3),expected,required) }
+  let flags=options(first,required,op)?
+  if op=="transfer" { return send(arg(1),arg(2),arg(3),required,flags.plan) }
+  if flags.incremental { return incremental(arg(1),arg(2),arg(3),flags.expected,required,flags.plan) }
+  if op=="backup" { return backup(arg(1),arg(2),arg(3),flags.expected,required) }
   if op=="verify-backup" { return verify_backup(arg(1),arg(2),required) }
   restore_runner(arg(1),arg(2),arg(3),required)
 }
 
 fn inventory()->Result[Report,Bytes] = {
   let required=word_map()
-  let expected=options(3,required,true)?
-  inspect(arg(1),arg(2),required,expected)
+  let flags=options(3,required,"inspect")?
+  inspect(arg(1),arg(2),required,flags.expected)
 }
 
 fn run_inspection()->usize = match inventory() {

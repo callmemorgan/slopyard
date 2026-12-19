@@ -183,6 +183,30 @@ class Backup(unittest.TestCase):
         self.assertEqual((receipt["generation"], receipt["instance"]), (self.g, out["instance"]))
         return out
 
+    def test_full_archive_and_runner_feed_the_same_incremental_receiver(self):
+        root = self.scratch()
+        one, two, fresh = root / "from full", root / "from runner", root / "fresh"
+        kept = tree(self.vault)
+        plan = record("transfer", self.vault, self.g, one, "--dry-run", "--require", self.standalone)
+        self.assertFalse(one.exists())
+        moved = record("transfer", self.vault, self.g, one, "--require", self.standalone)
+        self.assertEqual(moved["copied_bytes"], plan["missing_bytes"])
+        saved = record("backup", self.store, self.runs, two, "--incremental", "--expect", self.g)
+        self.assertEqual(moved, saved)
+        self.assertEqual(tree(one), tree(two))
+        again = record("transfer", one, self.g, two)
+        self.assertEqual((again["status"], again["copied_objects"]), ("existing", 0))
+        self.assertEqual(again["reused_objects"], moved["copied_objects"])
+        self.assertEqual(kept, tree(self.vault))
+        # Force recovery to rely on the receiving side alone.
+        shutil.rmtree(one)
+        restored = self.restore(two, fresh, "--require", self.standalone)
+        got = tree(fresh)
+        self.assertEqual(json.loads(got.pop("restore.json")), restored)
+        self.assertEqual(got, self.want)
+        self.assertIn(f"runs/.checkpoints/snapshots/{self.origin}", got)
+        self.assertFalse(any(name in got for name in self.excluded))
+
     def test_backup_is_exactly_the_projection(self):
         self.reply(self.made, "backup.v1", "created")
         home = self.vault / self.g

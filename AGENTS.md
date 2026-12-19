@@ -20,6 +20,8 @@ had never existed and humans had never written software?”
 - On a stopped runner, `./dev inspect` verifies history and checks for the
   [pinned Slop source](docs/inspection.md#the-yard-project). Exit 2 reports
   incomplete coverage. Keep the store and runner directories together.
+  For repeated backups use a separate [incremental vault](docs/incremental.md)
+  with `./dev backup VAULT --incremental`. Keep it private.
 - `make check` exercises storage, runner and recovery. `make check-dev`
   tests the project helper against a disposable Git mirror. Use an absolute
   `SLOP_DIR` pointing at the built compiler when building inside an attempt.
