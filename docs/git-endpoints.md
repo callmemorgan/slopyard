@@ -3,7 +3,7 @@
 **Implemented today.** The [GitHub adapter](github.md) in the project driver
 can import a PR head or branch from `origin`, propose its changes on top of
 the current Yard decision, and publish an adopted full tree. The adapter
-records Git object IDs separately from Yard's [v1 snapshots](format.md).
+records Git object IDs separately from Yard's [snapshots](format.md).
 The Slop runner handles [proposals](composition.md#bring-in-an-external-proposal)
 without knowing about Git. A Git server, filtered projections and historical
 archives remain design proposals.
@@ -105,7 +105,7 @@ These cases include future archival and filtered endpoint behavior. Run `make ch
 | Merge with ordered parents, annotated tag and signed commit | Archive round trip preserves exact objects, parent order and ref targets. A filtered rewrite never claims the original signature. |
 | Executable file, binary, unusual pathname and empty Yard directory | Preserve representable bytes and mode. Report the directory projection limit. Keep the native snapshot intact. |
 | [Submodule gitlink](https://git-scm.com/docs/gitsubmodules), external large-file pointer, or link containing `..` | Preserve raw objects in the authorized archive. Report unresolved content or native refusal. Never follow the link during import. |
-| `.env.example` and an earlier private draft with a clean tip | Honor v1 refusal. No private content or private metadata in the served history, even through parents or tags. |
+| `.env.example` and an earlier private draft with a clean tip | Require [explicit template pins](projects.md#templates-are-explicit-inputs). No private content or private metadata in the served history, even through parents or tags. |
 | Public and restricted endpoints with overlapping paths | A restricted-only edit leaves the public ref unchanged. An SDK-only edit preserves every omitted path. |
 | Two pushes from the same basis, followed by a retry | No silent lost update. A duplicate submission returns the previous decision. A changed proposal requires a new identity. |
 | Source ref rewritten, endpoint scope narrowed, or adapter restarted | Preserve earlier archive records under their policy. Do not silently change published IDs, reuse stale mappings or advertise forbidden history. |

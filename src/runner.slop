@@ -6,7 +6,7 @@ use history.{valid_id}
 use receipt.{valid_alias,valid_operation}
 use store.{Store,local,verify}
 use files.{restore}
-use workspace.{save}
+use workspace.{save_tree,inherited}
 use projection.{project,transfer}
 use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,
              outcome,same_answer,same_plan,add_path,fits}
@@ -189,8 +189,8 @@ fn answer(p:Plan)->Result[Answer,Bytes] = {
   Ok(a)
 }
 
-fn checkpoint(loc:Location)->Result[Bytes,Bytes] = {
-  let id=save(loc.recovery,loc.work)?
+fn checkpoint(loc:Location,base:Bytes)->Result[Bytes,Bytes] = {
+  let id=save_tree(loc.recovery,loc.work,inherited(loc.store,base)?,false)?
   verify(loc.recovery,id)?
   Ok(id)
 }
@@ -245,7 +245,7 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   if a.kind!="ready" {
     let saved_note=if a.kind=="partial" then a.note else state.recovery_note
     fits(State(p,p.base,saved_note,a,a.kind,"",strings()))?
-    let id=if a.kind=="partial" then checkpoint(loc)? else state.checkpoint
+    let id=if a.kind=="partial" then checkpoint(loc,p.base)? else state.checkpoint
     let closed=State(p,id,saved_note,a,a.kind,"",strings())
     persist(closed)?
     return Ok(closed)
@@ -381,7 +381,7 @@ fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
     if state.status!="working" { return Err("only an open attempt can checkpoint") }
     let message=note(5)?
     fits(working(state.plan,state.plan.base,message))?
-    let next=working(state.plan,checkpoint(loc)?,message)
+    let next=working(state.plan,checkpoint(loc,state.plan.base)?,message)
     persist(next)?
     return Ok(next)
   }

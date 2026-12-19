@@ -118,7 +118,7 @@ durability also depends on the filesystem and device honoring sync.
   These are never selected as published generations. Keep them private.
   There is no automated pruning of older generations or abandoned stages.
 
-A standalone [v1 reader](format.md) can still recover a known snapshot
+The current standalone [snapshot reader](format.md) can still recover a known snapshot
 from `VAULT/GENERATION/store` or a checkpoint from
 `VAULT/GENERATION/runs/.checkpoints` without a compiler or a healthy
 runner history. Use trusted snapshot IDs. The reader validates that

@@ -3,6 +3,8 @@
 Use the checkout as the runner. Work in the directory it gives you. The
 next task can start from an adopted result before anything goes to GitHub.
 
+For another project use [an external runner profile](projects.md).
+
 ## First task
 
 [Build Yard and its toolchain](../README.md#build) once. Run these commands

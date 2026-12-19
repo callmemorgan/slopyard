@@ -1,5 +1,5 @@
 use std.process.{Status,capture}
-use history.{header,valid_id}
+use history.{header,parent_header,valid_id}
 
 // In-memory test double for the store module. Stage it as store.slop in
 // place of src/store.slop. Object bytes live in one Strings handle, indexed
@@ -34,7 +34,7 @@ pub fn tool(in args:Vec[Bytes],input:Bytes)->Result[Bytes,Bytes] = {
   }
 }
 
-fn digest(data:Bytes)->Result[Bytes,Bytes] = {
+pub fn digest(data:Bytes)->Result[Bytes,Bytes] = {
   let mut args=Vec[Bytes]()
   args.push("/usr/bin/sha256sum")
   let reply=tool(args,data)?
@@ -67,7 +67,9 @@ fn hex_digit(c:u8)->Bool = (c>=48 && c<=57) || (c>=97 && c<=102)
 // Line shape and blob dependencies only. Ordering, parents and path
 // safety stay with the independent reader. Rehash each referenced blob.
 fn check(store:Store,manifest:Bytes)->Result[Unit,Bytes] = {
-  if !starts_with(manifest,0,header()) { return Err("invalid manifest header") }
+  let parents=starts_with(manifest,0,parent_header())
+  if !parents && !starts_with(manifest,0,header()) { return Err("invalid manifest header") }
+  let mut found=false
   let mut start=header().len
   while start<manifest.len decreases manifest.len-start {
     let end=find_byte(manifest,start,10)
@@ -75,9 +77,10 @@ fn check(store:Store,manifest:Bytes)->Result[Unit,Bytes] = {
     let line=manifest[start..end]
     if line.len<4 { return Err("short record") }
     let space=find_byte(line,2,32)
-    if !contains("dfxl",line[0]) || line[1]!=32 || space==line.len {
+    if !contains("dfxlp",line[0]) || line[1]!=32 || space==line.len {
       return Err("invalid manifest record")
     }
+    if line[0]==112 { found=true }
     let id=line[2..space]
     let path=line[space+1..line.len]
     if path=="" || path.len%2!=0 { return Err("invalid manifest path") }
@@ -95,6 +98,7 @@ fn check(store:Store,manifest:Bytes)->Result[Unit,Bytes] = {
     }
     start=end+1
   }
+  if found!=parents { return Err("wrong manifest version") }
   Ok()
 }
 

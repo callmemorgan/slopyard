@@ -1,6 +1,6 @@
 use std.vec.{copy}
 use std.tree.{trim_slashes}
-use history.{header,valid_id,record,hex_path,entry}
+use history.{header,valid_id,record,hex_path,entry,canonical}
 use workspace.{reserved}
 use store.{Store,get,install,verify}
 use files.{prepare,put_files}
@@ -85,7 +85,7 @@ fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes
 fn put_batch(store:Store,root:Bytes,in outs:Vec[Bytes],first count:usize,dst:Buffer)->Result[Unit,Bytes] = {
   let mut paths=Vec[Bytes]()
   for i in first..first+count { paths.push(outs[i]) }
-  let replies=put_files(store,root,paths)?
+  let replies=put_files(store,root,paths,strings())?
   if replies.len!=count { return Err("incomplete writer response") }
   for j in 0..count { record(dst,paths[j],replies[j])? }
   Ok()
@@ -139,7 +139,7 @@ fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
     if order!=2 { i=a.next }
   }
   if dropped!=map_len(removed) { return Err("deletion absent from base") }
-  Ok(buf_take_bytes(dst))
+  Ok(canonical(buf_take_bytes(dst)))
 }
 
 // Returns the verified 64-byte ID of the installed candidate. Deletions

@@ -1,7 +1,7 @@
 // Small fixture reader used only with the in-memory implementation.
 use std.tree.{TreeOption,EntryKind,inspect_root,tree_is}
 use std.io.{read}
-use store.{Store,tool,put_blob}
+use store.{Store,tool,put_blob,digest}
 
 fn link_target(path:Bytes)->Result[Bytes,Bytes] = {
   let mut args=Vec[Bytes]()
@@ -25,15 +25,23 @@ fn plain(path:Bytes)->Bool = {
 }
 
 // Same target rules as the local writer.
-fn safe_target(target:Bytes)->Bool = {
-  if target=="" || target[0]==47 || contains(target,0) { return false }
+fn link_kind(target path:Bytes)->Result[Bytes,Bytes] = {
+  if target=="" || target[0]==47 || contains(target,0) { return Err("invalid link target") }
+  let mut depth=0
+  for i in 0..path.len { if path[i]==47 { depth=depth+1 } }
+  let mut prefix=true
+  let mut kind="l "
   let mut start=0
   while start<=target.len decreases target.len+1-start {
     let end=find_byte(target,start,47)
-    if target[start..end]==".." { return false }
+    if target[start..end]==".." then {
+      if !prefix || depth==0 { return Err("unsafe link target") }
+      depth=depth-1
+      kind="p "
+    } else { prefix=false }
     start=end+1
   }
-  true
+  Ok(kind)
 }
 
 pub fn prepare(store:Store,root:Bytes)->Result[Unit,Bytes] = {
@@ -49,11 +57,12 @@ fn contents(full path:Bytes)->Result[Bytes,Bytes] = match read(full) {
   Err(error) => Err(join_bytes("cannot read ",path))
 }
 
-fn put_one(store:Store,root path:Bytes)->Result[Bytes,Bytes] = {
+fn put_one(store:Store,root path pin:Bytes)->Result[Bytes,Bytes] = {
   if !plain(path) { return Err("invalid relative path") }
   let full=join_bytes(join_bytes(root,"/"),path)
   let probe=inspect_root(full,Metadata)
   if tree_len(probe)==0 || tree_error(probe,0)!=0 { return Err(join_bytes("cannot inspect ",path)) }
+  if pin!="" && !tree_is(probe,0,File) { return Err("expected a regular template") }
   if tree_is(probe,0,Directory) { return Ok("d -\n") }
   let mut kind="l "
   let mut data=""
@@ -63,16 +72,17 @@ fn put_one(store:Store,root path:Bytes)->Result[Bytes,Bytes] = {
     data=contents(full,path)?
   } else if tree_is(probe,0,Symlink) then {
     data=link_target(full)?
-    if !safe_target(data) { return Err(join_bytes("unsafe link target: ",path)) }
+    kind=link_kind(data,path)?
   } else { return Err(join_bytes("unsupported file type: ",path)) }
+  if pin!="" && (kind!="f " || digest(data)?!=pin) { return Err("unexpected template") }
   let id=put_blob(store,data)?
   Ok(join_bytes(join_bytes(kind,id),"\n"))
 }
 
-pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes])->Result[Vec[Bytes],Bytes] = {
+pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->Result[Vec[Bytes],Bytes] = {
   let mut replies=Vec[Bytes]()
   for i in 0..paths.len {
-    let reply=put_one(store,root,paths[i])?
+    let reply=put_one(store,root,paths[i],text_get(expected,i))?
     replies.push(reply)
   }
   Ok(move(replies))

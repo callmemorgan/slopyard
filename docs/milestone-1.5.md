@@ -2,7 +2,7 @@
 
 **Implemented for local stores.** A runner can hand off the exact source tree after a worker disappears. The replacement needs a trusted receipt, the expected job and store names, and access to the stored bytes. It can restore into a new directory without the original checkout, compiler or conversation.
 
-A [v1 snapshot](format.md) identifies a tree. A receipt associates an operation with that tree. Two workers can produce different receipts for identical bytes. Their snapshot ID stays the same.
+A [snapshot](format.md) identifies a tree. A receipt associates an operation with that tree. Two workers can produce different receipts for identical bytes. Their snapshot ID stays the same.
 
 ## Run a handoff
 
@@ -73,7 +73,7 @@ The store contains only blobs and manifests. It has no mutable head, journal or 
 | `access=os` | Use filesystem permissions. No managed identities or grants. |
 | `retention=keep` | No automatic expiration or pruning. Loss of the store is still possible. |
 
-The input scan refuses `.git`, `.yard`, `.env` and `.env.*`, including `.env.example`, before copying payloads. The rule checks names. It cannot find credentials pasted into ordinary source. Encrypted private history still needs key management, recovery and expiry.
+The `capture` input scan refuses `.git`, `.yard`, `.env` and `.env.*`, including `.env.example`, before copying payloads. Only `save` takes [explicit template pins](projects.md#templates-are-explicit-inputs). The rule checks names. It cannot find credentials pasted into ordinary source. Encrypted private history still needs key management, recovery and expiry.
 
 ## Storage and recovery
 
@@ -88,7 +88,7 @@ The [Slop store](../src/store.slop) isolates four object operations. The [file b
 
 Normal use assumes immutable stored objects and a quiet source. A local save cannot freeze another process editing a directory. A restore builds a private staging tree beside the destination. A killed restore may leave a private `.yard-recover-*` directory. It never replaces an occupied destination. Retrying into a still-absent destination is safe.
 
-Receipts and manifests have independent versions. The original [reader](../native/recover.c) needs only the store and a trusted v1 ID. Verify and restore leave stored bytes untouched. An unsupported manifest version fails before a destination appears. Future conversions must retain the original objects and name new output separately.
+Receipts and manifests have independent versions. A `capture.completed.v1` receipt names either `yard-snapshot-v1` or `yard-snapshot-v2` according to the verified manifest header. Resolution rejects a mismatched format even with a valid ID. The [standalone reader](../native/recover.c) needs only the store and a trusted ID. Verify and restore leave stored bytes untouched. An unsupported manifest version fails before a destination appears. Future conversions must retain the original objects and name new output separately.
 
 ## Completion checks
 

@@ -4,10 +4,11 @@ Yard is an experimental local version store for software agents, built with [Slo
 
 A save takes a directory and returns one immutable snapshot ID. Identical trees produce the same ID even in different working directories. Changes to file bytes, executable bits, names, links or empty directories produce different IDs. Restore writes to a new directory. There is no repository initialization, staging area or current branch.
 
-**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Storage is local and unencrypted. Capture refuses `.git`, `.yard`, `.env`, `.env.*` and Yard's two runner markers. It does not detect sensitive data elsewhere or apply ignore files.
+**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Storage is local and unencrypted. By default Yard refuses `.git`, `.yard`, `.env`, `.env.*` and its two runner markers. You can approve [exact template bytes](docs/projects.md#templates-are-explicit-inputs) for `save`. It does not detect sensitive data elsewhere or apply ignore files.
 
 ## Project status
 
+- [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
 - [Offline recovery](docs/recovery.md) exports a stopped runner and its store as a verified generation. Restore both together on a fresh machine and give a new attempt trusted checker paths with `--rebind`. The project helper also saves and restores the compiler source pinned by the adopted project.
 - [Recovery inspection](docs/inspection.md) checks the full history of a stopped runner and its source store. `yard inspect` identifies the generation and verifies the referenced bytes. `./dev inspect` also checks whether the store contains the compiler source pinned by the adopted Yard tree.
 - [GitHub integration](docs/github.md) imports PRs and branches as unverified proposals, checks an explicitly trusted snapshot, and publishes adopted source to a GitHub branch. Run `./dev github --help` from the mirror checkout.
@@ -78,9 +79,9 @@ Keep the store outside the source. The store's parent and the destination's pare
 
 | Command | Successful stdout |
 | --- | --- |
-| `yard save STORE ROOT` | Snapshot ID |
+| `yard save STORE ROOT [--template PATH SHA256]...` | Snapshot ID |
 | `yard list STORE` | Snapshot IDs in byte order, one per line. Listing does not verify contents. |
-| `yard manifest STORE ID` | Verified [v1 manifest](docs/format.md) |
+| `yard manifest STORE ID` | Verified [snapshot manifest](docs/format.md) |
 | `yard diff STORE OLD NEW` | One JSON record per changed path, sorted by raw path bytes |
 | `yard verify STORE ID` | Verified snapshot ID |
 | `yard restore STORE ID DEST` | Restored snapshot ID |
@@ -160,14 +161,14 @@ This exercises the complete loop. It exports tracked sources from the two checko
 
 The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 
-Run `make check-v1` from a checkout containing the original Yard commit to exercise its reader against new saves. Run `make check-git` separately to [compare two commits with the same files](docs/git-endpoints.md#two-commits-with-one-snapshot). Neither check adds a Git dependency to recovery.
+Run `make check-v1` from a checkout containing the original Yard commit to exercise its reader against new v1 saves. Run `make check-git` separately to [compare two commits with the same files](docs/git-endpoints.md#two-commits-with-one-snapshot). Neither check adds a Git dependency to recovery.
 
 ## Implementation boundaries
 
 - The [Slop CLI](src/yard.slop) delegates runner policy and receipts to [handoff](src/handoff.slop). [Workspace](src/workspace.slop) traverses inputs. [History](src/history.slop) encodes manifests and compares their sorted entries.
 - The [store](src/store.slop) handles immutable objects. The [file bridge](src/files.slop) schedules up to eight [native writers](native/io.c) at a time. Slop records their results in path order.
 - The [generation planner](src/generation.slop) selects durable files from the verified graph. [Backup and restore](src/backup.slop) check each copy before the [native bridge](native/backup.c) publishes it.
-- The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses its v1 decoder to check the manifest and referenced blobs before installation.
+- The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses the same decoder to check the manifest and referenced blobs before installation.
 - The [Slop runner](src/runner.slop) controls attempts and [selects outputs](src/projection.slop). The native helpers provide [durable file operations](native/session.c) and [verifier execution](native/check.c).
 
 A completed manifest is the unit of visibility. An interrupted save may leave unreferenced blobs. Filesystem traversal does not freeze other writers, and reads assume an immutable store. This milestone does not implement automatic capture, distributed synchronization, encryption, sandboxing or semantic merge.

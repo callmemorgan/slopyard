@@ -1,6 +1,15 @@
 // A manifest is an ordered sequence. The path's lowercase hex encoding
 // preserves byte ordering, including names which cannot be decoded as UTF-8.
 pub fn header()->Bytes = "yard-snapshot-v1\n"
+pub fn parent_header()->Bytes = "yard-snapshot-v2\n"
+
+// Both headers have the same width. Recompute the minimum version from
+// the result of a save, edit, replay or undo. Only a 'p' record can
+// contain the byte 'p' after the header (the remaining fields are hex).
+pub fn canonical(manifest:Bytes)->Bytes = {
+  let rows=manifest[header().len..manifest.len]
+  if contains(rows,112) then join_bytes(parent_header(),rows) else manifest
+}
 
 pub fn valid_id(value:Bytes)->Bool = {
   if value.len!=64 { return false }
@@ -21,7 +30,7 @@ pub fn hex_path(dst:Buffer,path:Bytes)->Unit = {
 
 pub fn record(dst:Buffer,path reply:Bytes)->Result[Unit,Bytes] = {
   if reply!="d -\n" {
-    if reply.len!=67 || !contains("fxl",reply[0]) || reply[1]!=32 ||
+    if reply.len!=67 || !contains("fxlp",reply[0]) || reply[1]!=32 ||
        !valid_id(reply[2..66]) || reply[66]!=10 { return Err("invalid blob response") }
   }
   buf_append(dst,reply[0..reply.len-1])

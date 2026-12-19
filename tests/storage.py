@@ -51,6 +51,17 @@ class Storage(unittest.TestCase):
                 if backend == "memory":
                     self.assertFalse(self.store.exists())
 
+    def test_parent_link_store_parity(self):
+        (self.source / "a/up").symlink_to("../a-")
+        tree = {**TREE, b"a/up": ("p", b"../a-")}
+        contents = manifest(tree).replace(HEADER, b"yard-snapshot-v2\n", 1)
+        ids = sorted([sha(HEADER), sha(contents)])
+        expected = ("\n".join(ids) + "\n").encode() + HEADER + contents + BINARY
+        for backend in ("memory", "disk"):
+            with self.subTest(backend=backend):
+                output = self.cli(STAGE / backend, self.empty, self.source, sha(BINARY), self.store)
+                self.assertEqual(output, expected)
+
     def test_install_checks_the_private_manifest_and_dependencies(self):
         self.cli(WRITER, "init", self.store, self.source)
         dangling = HEADER + record("f", sha(BINARY), b"bin")

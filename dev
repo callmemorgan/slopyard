@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Develop Yard with Yard. Git operations are confined to the project adapter."""
+"""Use Yard with its own checkout or a separately configured project."""
 
 import argparse
 import hashlib
@@ -16,13 +16,15 @@ ROOT = Path(__file__).resolve().parent
 STORE = ROOT / ".yard"
 RUNS = ROOT / ".yard-runs"
 RESTORED = None
+PROJECT = None
 GIT_OPS = ("seed", "github", "patch", "verify-mirror")
 CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
 GITHUB_JOB = "yard/github/"
 COMPILER_PIN = b"slop.snapshot"
 OBJECT_ID = re.compile(rb"[0-9a-f]{64}")
 
-USAGE = """./dev --runner RESTORED_DIR OPERATION ...   # local operations on a restored pair
+USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner and trusted checks
+./dev --runner RESTORED_DIR OPERATION ...   # local operations on a restored pair
 ./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
@@ -114,6 +116,8 @@ def inspect_project(*args):
         raise SystemExit("dev: unexpected yard inspect reply") from error
     if not valid or "project" in report:
         raise SystemExit("dev: unexpected yard inspect reply")
+    if PROJECT:
+        return report
     # Read the pin from the adopted snapshot named by this same report,
     # never from the live checkout or Git, and never run what it names.
     pin = adopted_pin(report["snapshot"])
@@ -141,6 +145,8 @@ def backup_project(vault, *args):
     report = inspect_project(*args)
     if not report["complete"]:
         raise SystemExit("dev: incomplete runner, check ./dev inspect")
+    if PROJECT:
+        return record("backup", os.path.abspath(vault), "--expect", report["generation"])
     project = report["project"]
     if not project["ready"]:
         raise SystemExit(f"dev: {project['reason']}, {project['action']}")
@@ -148,10 +154,18 @@ def backup_project(vault, *args):
                   "--require", project["compiler"]["snapshot"])
 
 
+def save_mirror(store, tree):
+    flags = []
+    if PROJECT:
+        for path, digest in PROJECT.templates.items():
+            flags.extend(("--template", path, digest))
+    return yard("save", store, tree, *flags).decode().strip()
+
+
 def git_snapshot(tmp, store, revision=None):
     tree = tmp / "a"
-    transport.read_tree(tree, revision or transport.head())
-    return yard("save", store, tree).decode().strip()
+    transport.read_tree(tree, revision or transport.head(), PROJECT.templates if PROJECT else None)
+    return save_mirror(store, tree)
 
 
 def history(*cursor):
@@ -189,7 +203,7 @@ def mirror(op, target=None, *, anchor=None):
         # any patch. Neither dry run modifies the real index or checkout.
         if patch:
             transport.git("apply", "--binary", "-", data=patch, cwd=tmp / "a")
-        if yard("save", tmp / "store", tmp / "a").decode().strip() != wanted:
+        if save_mirror(tmp / "store", tmp / "a") != wanted:
             raise SystemExit("dev: Git patch cannot represent this exact snapshot")
         transport.clean()
         transport.git("apply", "--check", "--index", "-", data=patch)
@@ -205,6 +219,13 @@ def start(name, *paths):
         flags = list(paths)
     else:
         flags = [arg for path in paths for arg in ("--fixed", path)]
+    if PROJECT:
+        # A refused project template edit must not reserve an empty attempt
+        # and turn an otherwise recoverable runner into an ambiguous one.
+        for path in flags[1::2]:
+            if any(transport.reserved(part) or part in (b"", b".", b"..")
+                   for part in os.fsencode(path).split(b"/")):
+                raise SystemExit("dev: invalid or reserved output path")
     base = record("current")
     for program in CHECKS:
         flags.extend(["--check", program])
@@ -220,7 +241,7 @@ def project_task(name):
     state = record("status", name)
     actual = [(c["program"], c["sha256"]) for c in state["checks"]]
     if actual != trusted_checks() or not state["job"].startswith("yard/"):
-        raise SystemExit("dev: expected a Yard task with both current project checks")
+        raise SystemExit("dev: expected a Yard task with the current project checks")
     return state
 
 
@@ -235,7 +256,7 @@ def inherited(name, *, github=False):
         raise SystemExit("dev: expected a local Yard task, check imports with ./dev github check")
     current = trusted_checks()
     if [c["sha256"] for c in state["checks"]] != [digest for _, digest in current]:
-        raise SystemExit("dev: expected a Yard task with both current project checks")
+        raise SystemExit("dev: expected a Yard task with the current project checks")
     flags = [arg for program, _ in current for arg in ("--rebind", program)]
     return state, flags
 
@@ -481,7 +502,16 @@ def github(args):
 
 
 def main(op, *args):
-    os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
+    if PROJECT:
+        if op == "compiler":
+            raise SystemExit("dev: compiler operations apply only to Slopyard")
+        os.environ["YARD_BINARY"] = str((ROOT / "yard").resolve())
+        os.environ["YARD_RUNS"] = str(RUNS)
+        os.environ["YARD_STORE"] = str(STORE)
+        os.environ["YARD_CHECK_TIMEOUT_SECONDS"] = str(PROJECT.timeout)
+    else:
+        os.environ.pop("YARD_CHECK_TIMEOUT_SECONDS", None)
+        os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
     if op == "github":
         return github(args)
     if op == "patch" and len(args) <= 1:
@@ -489,6 +519,14 @@ def main(op, *args):
         sys.stdout.buffer.write(patch)
         return
     if op == "seed" and len(args) == 1:
+        if PROJECT:
+            # Apply exactly the same capture policy to a pre-existing
+            # snapshot as to a tree imported from Git.
+            with tempfile.TemporaryDirectory() as directory:
+                tmp = Path(directory)
+                yard("restore", STORE, args[0], tmp / "source")
+                if save_mirror(tmp / "store", tmp / "source") != args[0]:
+                    raise SystemExit("dev: seed does not match project policy")
         return record("seed", args[0])
     if op in ("seed", "verify-mirror") and len(args) <= 1:
         return mirror(op, *args)
@@ -533,7 +571,20 @@ if __name__ == "__main__":
         print(USAGE)
         sys.exit()
     try:
-        if argv[0] == "--runner":
+        if argv[0] == "--project":
+            import yard_git as transport
+            import yard_project
+
+            if len(argv) < 3 or not argv[1]:
+                raise SystemExit(USAGE)
+            offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon")
+            PROJECT = yard_project.load(argv[1], needs_checks=not offline)
+            argv = argv[2:]
+            STORE = PROJECT.runner / "store"
+            RUNS = PROJECT.runner / "runs"
+            CHECKS = PROJECT.checks
+            transport.configure(PROJECT.mirror)
+        elif argv[0] == "--runner":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             RESTORED = Path(os.path.abspath(argv[1]))
@@ -549,7 +600,7 @@ if __name__ == "__main__":
         elif argv[0] in (*GIT_OPS, "adopt"):
             import yard_git as transport
         reply = main(*argv)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         raise SystemExit(f"dev: {error}") from error
     if reply is not None:
         print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
@@ -557,5 +608,5 @@ if __name__ == "__main__":
         checking = checking or argv[:2] == ["github", "check"]
         if checking and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)
-        if argv[0] == "inspect" and not (reply["complete"] and reply["project"]["ready"]):
+        if argv[0] == "inspect" and not (reply["complete"] and (PROJECT or reply["project"]["ready"])):
             sys.exit(2)

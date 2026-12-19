@@ -4,11 +4,11 @@ use history.{valid_id}
 // A capture receipt reports one finished operation at the runner boundary.
 // The alias and operation key are opaque protocol tokens. Nothing here
 // resolves them to a path or reads a store.
-pub type Receipt = {alias:Bytes,operation:Bytes,id:Bytes}
+pub type Receipt = {alias:Bytes,operation:Bytes,id:Bytes,format:Bytes}
 
 // Receipts are versioned independently of the manifest they point to.
 fn receipt_type()->Bytes = "capture.completed.v1"
-fn snapshot_format()->Bytes = "yard-snapshot-v1"
+fn supported(format:Bytes)->Bool = format=="yard-snapshot-v1" || format=="yard-snapshot-v2"
 
 // One to 128 ASCII letters and digits, plus the extra bytes after the first.
 fn token(value extra:Bytes)->Bool = {
@@ -26,8 +26,8 @@ pub fn valid_alias(value:Bytes)->Bool = token(value,"._-")
 pub fn valid_operation(value:Bytes)->Bool = token(value,"._-/")
 
 // Valid fields contain no byte which JSON must escape.
-pub fn encode(alias operation id:Bytes)->Result[Bytes,Bytes] = {
-  if !valid_alias(alias) || !valid_operation(operation) || !valid_id(id) {
+pub fn encode(alias operation id format:Bytes)->Result[Bytes,Bytes] = {
+  if !valid_alias(alias) || !valid_operation(operation) || !valid_id(id) || !supported(format) {
     return Err("invalid capture receipt")
   }
   let mut dst=byte_vec()
@@ -38,7 +38,7 @@ pub fn encode(alias operation id:Bytes)->Result[Bytes,Bytes] = {
   vec_extend(mut dst,"\",\"snapshot\":{\"store\":\"")
   vec_extend(mut dst,alias)
   vec_extend(mut dst,"\",\"format\":\"")
-  vec_extend(mut dst,snapshot_format())
+  vec_extend(mut dst,format)
   vec_extend(mut dst,"\",\"id\":\"")
   vec_extend(mut dst,id)
   vec_extend(mut dst,"\"}}\n")
@@ -99,9 +99,9 @@ pub fn decode(data:Bytes)->Result[Receipt,Bytes] = {
   if seen!=7 { return Err("missing receipt field") }
   if skip_space(data,step.next)!=data.len { return Err("unexpected data after receipt") }
   if kind!=receipt_type() { return Err("unsupported receipt type") }
-  if target.format!=snapshot_format() { return Err("unsupported snapshot format") }
+  if !supported(target.format) { return Err("unsupported snapshot format") }
   if !valid_alias(target.store) { return Err("invalid store alias in receipt") }
   if !valid_operation(operation) { return Err("invalid operation key in receipt") }
   if !valid_id(target.id) { return Err("invalid snapshot ID in receipt") }
-  Ok(Receipt(target.store,operation,target.id))
+  Ok(Receipt(target.store,operation,target.id,target.format))
 }

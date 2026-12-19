@@ -170,9 +170,9 @@ static double now(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-static const char *supervise(pid_t pid)
+static const char *supervise(pid_t pid, unsigned int seconds)
 {
-    double deadline = now() + YARD_CHECK_TIMEOUT_SECONDS;
+    double deadline = now() + seconds;
     bool killed = false;
     siginfo_t info;
     for (;;) {
@@ -210,6 +210,15 @@ static const char *run(const char *root, const char *program, const char *expect
     struct sigaction act, old[FORWARDED];
     sigset_t block, saved;
     const char *result = "unavailable";
+    unsigned int seconds = YARD_CHECK_TIMEOUT_SECONDS;
+    const char *limit = getenv("YARD_CHECK_TIMEOUT_SECONDS");
+    if (limit) {
+        if (!*limit || strlen(limit) > 4 || strspn(limit, "0123456789") != strlen(limit))
+            return result;
+        seconds = (unsigned int)strtoul(limit, NULL, 10);
+        if (!seconds || seconds > 3600)
+            return result;
+    }
 
     if (!root || root[0] != '/' || !valid_id(expected))
         return result;
@@ -245,7 +254,7 @@ static const char *run(const char *root, const char *program, const char *expect
         do
             n = read(report[0], &e, sizeof(e));
         while (n < 0 && errno == EINTR && !interrupted);
-        const char *status = supervise(pid);
+        const char *status = supervise(pid, seconds);
         result = n > 0 ? "unavailable" : status;
     }
     for (size_t i = 0; i < FORWARDED; i++)

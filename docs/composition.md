@@ -82,7 +82,7 @@ the runner's access. Only a passed result can be adopted.
 - At every changed path the target must match the expected prior entry
   exactly, including absence, kind, executable bit and content ID. An
   overlap stops the operation and reports the path in hex. There is no
-  line merge. The v1 installer rejects an invalid tree, such as removing
+  line merge. The snapshot installer rejects an invalid tree, such as removing
   a directory that gained an unrelated child.
 - The new attempt inherits the source's checker list and pinned program
   digests. It reruns every check against the combined snapshot. A bare

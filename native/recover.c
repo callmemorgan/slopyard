@@ -179,7 +179,7 @@ static bool object(int dir, const char *id, int output, char **text)
     return ok;
 }
 
-static bool safe_path(const char *path, bool target)
+static bool safe_path(const char *path)
 {
     if (!*path || *path == '/')
         return false;
@@ -187,12 +187,47 @@ static bool safe_path(const char *path, bool target)
         size_t n = strcspn(path, "/");
         if (n == 2 && !memcmp(path, "..", 2))
             return false;
-        if (!target && (!n || (n == 1 && *path == '.')))
+        if (!n || (n == 1 && *path == '.'))
             return false;
         if (!path[n])
             return true;
         path += n + 1;
     }
+}
+
+/* Classify a link target for an entry with depth slashes in its name:
+ * 'l' stays inside its own directory, 'p' first climbs through literal
+ * leading ".." components and never above the snapshot root. Zero is
+ * unsafe. Entry parents are real directories, so depth is physical. */
+static char link_kind(const char *target, size_t depth)
+{
+    size_t ups = 0;
+    if (!*target || *target == '/')
+        return 0;
+    while (target[0] == '.' && target[1] == '.' && (!target[2] || target[2] == '/')) {
+        ups++;
+        target += target[2] ? 3 : 2;
+    }
+    /* The remainder may be empty: the directory reached by climbing. */
+    for (const char *p = target;;) {
+        size_t n = strcspn(p, "/");
+        if (n == 2 && !memcmp(p, "..", 2))
+            return 0;
+        if (!p[n])
+            break;
+        p += n + 1;
+    }
+    if (ups > depth)
+        return 0;
+    return ups ? 'p' : 'l';
+}
+
+static size_t depth_of(const char *path)
+{
+    size_t n = 0;
+    for (; *path; path++)
+        n += *path == '/';
+    return n;
 }
 
 static bool decode_path(char *path)
@@ -206,7 +241,7 @@ static bool decode_path(char *path)
         *out++ = (char)((hi - hex) * 16 + (lo - hex));
     }
     *out = 0;
-    return safe_path(path, false);
+    return safe_path(path);
 }
 
 static int compare_path(const void *path, const void *item)
@@ -218,11 +253,14 @@ static int compare_path(const void *path, const void *item)
 /* Keep pointers into the verified manifest. Earlier entries form a sorted index. */
 static bool parse(char *data, struct entry **entries, size_t *count)
 {
-    static const char header[] = "yard-snapshot-v1\n";
-    if (strncmp(data, header, sizeof header - 1))
+    /* The v2 header marks exactly those manifests with a parent link, so
+     * every older tree keeps its v1 bytes and ID. */
+    static const char header[] = "yard-snapshot-v1\n", parents[] = "yard-snapshot-v2\n";
+    bool v2 = !strncmp(data, parents, sizeof parents - 1);
+    if (!v2 && strncmp(data, header, sizeof header - 1))
         return false;
     char *line = data + sizeof header - 1;
-    size_t n = 0;
+    size_t n = 0, climbing = 0;
     for (char *p = line; *p; p++)
         n += *p == '\n';
     struct entry *items = calloc(n, sizeof *items);
@@ -234,9 +272,10 @@ static bool parse(char *data, struct entry **entries, size_t *count)
         struct entry *e = &items[i];
         char *end = strchr(line, '\n');
         *end = 0;
-        if (!*line || !strchr("dfxl", *line) || line[1] != ' ')
+        if (!*line || !strchr(v2 ? "dfxlp" : "dfxl", *line) || line[1] != ' ')
             return false;
         e->kind = line[0];
+        climbing += e->kind == 'p';
         e->id = line + 2;
         char *space = strchr(e->id, ' ');
         if (!space)
@@ -257,7 +296,7 @@ static bool parse(char *data, struct entry **entries, size_t *count)
         }
         line = end + 1;
     }
-    return !*line;
+    return !*line && v2 == (climbing > 0);
 }
 
 /* A negative parent means verify only. */
@@ -273,9 +312,10 @@ static bool apply(int blobs, const struct entry *e, int parent, const char *name
         unlinkat(parent, name, AT_REMOVEDIR);
         return false;
     }
-    if (e->kind == 'l') {
+    if (e->kind == 'l' || e->kind == 'p') {
         char *target = NULL;
-        bool ok = object(blobs, e->id, -1, &target) && safe_path(target, true) &&
+        bool ok = object(blobs, e->id, -1, &target) &&
+                  link_kind(target, depth_of(e->path)) == e->kind &&
                   (parent < 0 || symlinkat(target, parent, name) == 0);
         free(target);
         return ok;
@@ -295,8 +335,13 @@ static bool apply(int blobs, const struct entry *e, int parent, const char *name
 }
 
 #ifdef YARD_WRITER
-/* The writer checks its still-private inode with the same v1 decoder as
+/* The writer checks its still-private inode with the same decoder as
  * recovery. The standalone reader remains a single C source file. */
+char yard_link_kind(const char *target, size_t depth)
+{
+    return link_kind(target, depth);
+}
+
 int yard_validate(int blobs, int fd, const char *id)
 {
     char *data = NULL;

@@ -1,6 +1,7 @@
 use json.{read_json}
 use receipt.{valid_alias,valid_operation,encode,decode}
-use store.{Store,verify}
+use store.{Store,get}
+use history.{header}
 use workspace.{save}
 
 // These are independent requirements, even though the local backend currently
@@ -32,13 +33,18 @@ fn labels(alias operation:Bytes)->Result[Unit,Bytes] = {
   Ok()
 }
 
+// The independent reader validates the version and every referenced blob.
+fn format_of(store:Store,id:Bytes)->Result[Bytes,Bytes] = {
+  let manifest=get(store,"manifest",id)?
+  Ok(manifest[0..header().len-1])
+}
+
 pub fn capture(store:Store,root alias operation:Bytes,in options:Vec[Bytes])->Result[Bytes,Bytes] = {
   labels(alias,operation)?
   policy(options)?
   let id=save(store,root)?
   // The manifest may already be visible if this check or the reply fails.
-  verify(store,id)?
-  encode(alias,operation,id)
+  encode(alias,operation,id,format_of(store,id)?)
 }
 
 // The runner supplies the expected alias, operation and (on redelivery)
@@ -49,6 +55,6 @@ pub fn resolve(store:Store,alias operation prior:Bytes)->Result[Bytes,Bytes] = {
   if receipt.alias!=alias { return Err("unavailable store alias") }
   if receipt.operation!=operation { return Err("unexpected operation key") }
   if prior!="" && prior!=receipt.id { return Err("conflicting snapshot for operation") }
-  verify(store,receipt.id)?
+  if format_of(store,receipt.id)?!=receipt.format { return Err("receipt snapshot format mismatch") }
   Ok(join_bytes(receipt.id,"\n"))
 }

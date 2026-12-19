@@ -1,33 +1,91 @@
-use std.tree.{tree_options,enable,TreeOption,snapshot,trim_slashes}
-use history.{header,record}
-use store.{Store,install}
+use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot,trim_slashes}
+use history.{header,record,canonical,valid_id,entry,hex_path}
+use store.{Store,install,get}
 use files.{prepare,put_files}
 
+// Keys are hex-encoded relative paths, exactly as in the verified manifest.
+// Each exception is restricted to one non-executable file and one digest.
+pub type Templates = {paths:WordMap,pins:Strings}
+
+pub fn templates()->Templates = Templates(word_map(),strings())
+
+fn encoded(path:Bytes)->Bytes = {
+  let key=buffer()
+  hex_path(key,path)
+  buf_take_bytes(key)
+}
+
+fn remember(t:Templates,key digest:Bytes)->Unit = {
+  let index=map_len(t.paths)
+  map_put(t.paths,key,index)
+  text_set(t.pins,index,digest)
+}
+
+pub fn approve(t:Templates,path digest:Bytes)->Result[Unit,Bytes] = {
+  let slash=rfind_byte(path,path.len,47)
+  let name=if slash==path.len then path else path[slash+1..path.len]
+  let key=encoded(path)
+  if name!=".env.example" || !valid_id(digest) || map_has(t.paths,key) {
+    return Err("expected a unique .env.example path and a lowercase SHA-256")
+  }
+  remember(t,key,digest)
+  Ok()
+}
+
+// A checkpoint may retain the exact templates the worker received. A
+// changed template cannot become an unreviewed plaintext recovery copy.
+pub fn inherited(store:Store,base:Bytes)->Result[Templates,Bytes] = {
+  let data=get(store,"manifest",base)?
+  let t=templates()
+  let root=encoded(".env.example")
+  let suffix=encoded("/.env.example")
+  let mut pos=header().len
+  while pos<data.len decreases data.len-pos {
+    let row=entry(data,pos)
+    let path=row.path
+    if row.kind=="f" && (path==root || (path.len>suffix.len && starts_with(path,path.len-suffix.len,suffix))) {
+      remember(t,path,row.id)
+    }
+    pos=row.next
+  }
+  Ok(t)
+}
+
 // Keep the input paths in traversal order even if writes finish out of order.
-fn save_batch(store:Store,root:Bytes,tree:PathTree,prefix first count:usize,dst:Buffer)->Result[Unit,Bytes] = {
+fn save_batch(store:Store,root:Bytes,tree:PathTree,prefix first count:usize,t:Templates,dst:Buffer)->Result[Unit,Bytes] = {
   let mut paths=Vec[Bytes]()
+  let pins=strings()
   for i in first..first+count {
     let full=tree_path(tree,i)
-    paths.push(full[prefix..full.len])
+    let path=full[prefix..full.len]
+    if tree_name(tree,i)==".env.example" {
+      let key=encoded(path)
+      if !map_has(t.paths,key) { return Err("missing template pin") }
+      text_set(pins,i-first,text_get(t.pins,map_get(t.paths,key)))
+    }
+    paths.push(path)
   }
-  let replies=put_files(store,root,paths)?
+  let replies=put_files(store,root,paths,pins)?
   if replies.len!=count { return Err("incomplete writer response") }
   for j in 0..count { record(dst,paths[j],replies[j])? }
   Ok()
 }
 
-// Refuse the whole input rather than silently omitting files. The local
-// bootstrap format has no private or encrypted layer.
+// Output grants never include templates. The local snapshot format has no
+// encrypted storage. Approving a template does not relax other path rules.
 pub fn reserved(name:Bytes)->Bool =
   name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.") ||
   name==".yard-runs-v1" || name==".yard-attempt-v1"
 
-pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] = {
+pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] =
+  save_tree(store,raw,templates(),true)
+
+pub fn save_tree(store:Store,raw:Bytes,t:Templates,require_all:Bool)->Result[Bytes,Bytes] = {
   let root=trim_slashes(raw)
-  let canonical=real_path(root)
-  if canonical=="" || canonical=="/" { return Err("expected a source directory other than /") }
-  let slash=rfind_byte(canonical,canonical.len,47)
-  if reserved(canonical[slash+1..canonical.len]) { return Err("reserved input directory") }
+  let canonical_root=real_path(root)
+  if canonical_root=="" || canonical_root=="/" { return Err("expected a source directory other than /") }
+  let slash=rfind_byte(canonical_root,canonical_root.len,47)
+  if reserved(canonical_root[slash+1..canonical_root.len]) { return Err("reserved input directory") }
   prepare(store,root)?
   let mut opts=tree_options()
   enable(mut opts,Metadata)
@@ -35,24 +93,31 @@ pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] = {
   let tree=snapshot(root,opts,1)
   if tree_len(tree)==0 || tree_error(tree,0)!=0 { return Err("cannot scan source directory") }
   let prefix=tree_path(tree,0).len+1
-  // Complete the policy check before sending any file bytes to storage.
+  // Check all names before sending any bytes to storage. The writer binds
+  // the actual bytes of each exception to its pin before publishing a blob.
+  let mut found=0
   for i in 1..tree_len(tree) {
     let full=tree_path(tree,i)
     if tree_error(tree,i)!=0 { return Err(join_bytes("cannot scan ",full)) }
     let path=full[prefix..full.len]
-    if reserved(tree_name(tree,i)) {
-      return Err(join_bytes("reserved input, use a clean export: ",path))
+    let name=tree_name(tree,i)
+    if reserved(name) {
+      if name!=".env.example" || !tree_is(tree,i,File) || !map_has(t.paths,encoded(path)) {
+        return Err(join_bytes("reserved input, use a clean export: ",path))
+      }
+      found=found+1
     }
   }
+  if require_all && found!=map_len(t.paths) { return Err("missing approved template") }
   let manifest=buffer()
   buf_append(manifest,header())
   let mut first=1
   while first<tree_len(tree) decreases tree_len(tree)-first {
     let left=tree_len(tree)-first
-    let count=if left<8 then left else 8
+    let count=if left<256 then left else 256
     let mut failed=false
     scratch {
-      match save_batch(store,root,tree,prefix,first,count,manifest) {
+      match save_batch(store,root,tree,prefix,first,count,t,manifest) {
         Ok => (),
         Err(message) => {
           err_line(message)
@@ -63,5 +128,5 @@ pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] = {
     if failed { return Err("snapshot was not saved") }
     first=first+count
   }
-  install(store,buf_bytes(manifest))
+  install(store,canonical(buf_bytes(manifest)))
 }

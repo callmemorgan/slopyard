@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Run T3 Code's changed-file checks in a disposable Yard verifier directory."""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def run(*args, cwd=None, capture=False, data=None):
+    return subprocess.run(args, cwd=cwd, check=True, input=data,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def main():
+    root = Path.cwd()
+    runs = Path(os.environ["YARD_RUNS"])
+    store = Path(os.environ["YARD_STORE"])
+    yard = Path(os.environ["YARD_BINARY"])
+    packages = Path(os.environ["T3_PNPM_STORE"]).resolve(strict=True)
+    if root.name != "check" or root.parent.parent != runs or os.path.lexists(".git"):
+        raise SystemExit("expected a fresh Yard check directory")
+    attempt = root.parent.name
+    if logs := os.environ.get("T3_CHECK_LOGS"):
+        fd, _ = tempfile.mkstemp(prefix=attempt + "-", suffix=".log", dir=logs)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.close(fd)
+
+    # Status reads the durable checking record while this attempt is locked.
+    # Comparing to the live mirror would let an unrelated advance change
+    # what gets checked, especially during replay, undo and remote review.
+    state = json.loads(run(yard, "status", store, runs, attempt, capture=True))
+    if state["status"] != "checking":
+        raise SystemExit("expected an active verification")
+    changes = run(yard, "diff", store, state["base"], state["candidate"], capture=True)
+    expected = {bytes.fromhex(change["path_hex"]) for change in map(json.loads, changes.splitlines())
+                if any(item and item["kind"] != "d" for item in (change["before"], change["after"]))}
+    if not expected:
+        raise SystemExit("no changed files for T3 Code to check")
+
+    # Git and dependency state exist only in the verifier. A new HOME
+    # isolates tool caches. This is for trusted local code, not a sandbox.
+    path = os.environ["PATH"]
+    os.environ.clear()
+    os.environ.update(PATH=path, PWD=str(root), HOME=str(root / ".git/home"), CI="true",
+                      GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                      GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", LANG="C.UTF-8")
+    run("git", "init", "-q", "--template=", "-b", "comparison", ".")
+    git = root / ".git"
+    (git / "home").mkdir()
+    (git / "info").mkdir(exist_ok=True)
+    (git / "info/attributes").write_text("* -text -filter -ident -working-tree-encoding\n")
+    (git / "info/exclude").write_text(".vite-plus/\n")
+    base = git / "base"
+    run(yard.with_name("yard-recover"), "restore", store, state["base"], base)
+    run("git", "--git-dir", git, "--work-tree", base, "add", "-f", "-A", "--", ".", cwd=base)
+    tree = run("git", "write-tree", capture=True).strip()
+    commit = run("git", "-c", "user.name=Yard", "-c", "user.email=yard@example.invalid",
+                 "commit-tree", tree, data=b"Comparison input\n", capture=True).strip()
+    run("git", "update-ref", "HEAD", commit)
+    # Include even additions that Git would normally ignore. Require the
+    # Git comparison and Yard's independent file list to agree exactly.
+    run("git", "add", "-f", "-A", "--", ".")
+    paths = run("git", "diff", "--name-only", "-z", "--no-renames", "HEAD", "--", capture=True)
+    if set(paths.rstrip(b"\0").split(b"\0")) != expected:
+        raise SystemExit("Git comparison differs from the Yard change")
+
+    run("pnpm", "install", "--frozen-lockfile", "--offline", "--ignore-scripts",
+        "--store-dir", packages, "--cache-dir", packages / "cache", "--package-import-method=copy")
+    os.environ["PATH"] = str(root / "node_modules/.bin") + os.pathsep + path
+    run("vp", "run", "check:changed", "HEAD", "--compact")
+
+
+if __name__ == "__main__":
+    main()

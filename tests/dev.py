@@ -65,6 +65,13 @@ class ProjectCase(unittest.TestCase):
 
 
 class Development(ProjectCase):
+    def test_local_checks_ignore_external_deadline(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"YARD_CHECK_TIMEOUT_SECONDS": "invalid"}):
+            self.dev("start", "local", "source")
+            self.assertEqual(self.dev("finish", "local")["status"], "passed")
+
     def test_next_task_precedes_publication(self):
         self.assertEqual(self.dev("verify-mirror"), self.seed)
         self.dev("start", "a", "source")

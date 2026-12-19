@@ -57,7 +57,7 @@ guess the contents of a lost record.
   `decisions` give the current decision ID, selected tree and length of
   the full chain through the seed. Inspection verifies each adoption
   against its passed attempt, evidence digest, base and candidate.
-- `source.snapshots` includes every published v1 manifest, including
+- `source.snapshots` includes every published v1 or v2 manifest, including
   standalone saves, rejected candidates and unadopted work. All attempt
   bases and candidates and all selected trees must resolve here.
 - `checkpoints.snapshots` includes the union of each record's latest

@@ -50,7 +50,7 @@ The final record has `"status":"passed"`. The checker required the original stri
 
 ## Runner interface
 
-All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the same local store and runner root throughout a job. Start with an existing [v1 store](format.md) and an absent or empty runner directory. They must be separate, with real directory components and existing parents. The runner claims its directory with owner-only permissions.
+All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the same local store and runner root throughout a job. Start with an existing [snapshot store](format.md) and an absent or empty runner directory. They must be separate, with real directory components and existing parents. The runner claims its directory with owner-only permissions.
 
 | Verb | Remaining arguments | What it does |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ JSON input is a single UTF-8 object through EOF, at most 32 KiB. Only `kind`, `o
 - An output replaces the entire entry at that path. Omit a changed path to keep the original bytes. For a mixed scratch and deliverable edit in one file, prepare a clean file before submission.
 - A deletion applies to an existing base path, regardless of its workspace contents. A fixed task must return the complete fixed set without deletions. A no-op answer may have the same ID as its base.
 - Yard rejects reserved path components, missing selections, links with unsafe targets, links used as parent directories and invalid resulting trees. The installer verifies the complete manifest before visibility. An interrupted projection can leave unreferenced blobs or a snapshot without a recorded attempt result.
-- `save`, `checkpoint` and `partial` scan the whole input. They refuse `.git`, `.yard`, `.env`, `.env.*`, `.yard-runs-v1` and `.yard-attempt-v1`. A ready projection reads only its selected workspace entries. A filename rule cannot catch credentials pasted into source.
+- `save`, `checkpoint` and `partial` scan the whole input. By default they refuse `.git`, `.yard`, `.env`, `.env.*`, `.yard-runs-v1` and `.yard-attempt-v1`. An [approved template](projects.md#templates-are-explicit-inputs) can be saved and checkpointed with its exact pinned bytes. It stays outside the output grant. A ready projection reads only its selected workspace entries. A filename rule cannot catch credentials pasted into source.
 
 ## Checks and results
 
@@ -112,7 +112,14 @@ Each successful runner command returns one `attempt.v1` JSON object followed by 
 
 Supply an absolute executable path per required check. Use an executable script outside the worker tree to specify arguments or invoke a language tool. Yard pins the program bytes at assignment and runs a matching sealed copy with no arguments in a **new restore of the exact candidate for each check**. Standard streams go to `/dev/null`. The check inherits the runner's environment with `PWD` set to the restored directory. Avoid scripts that infer resources from their own executable path. Linux can expose that path as `/dev/fd/N`.
 
-An executable missing at assignment prevents a start. A changed, missing or unlaunchable checker at execution records `unavailable`. A signal or the 30-second execution deadline records `interrupted`. A host that forbids executable memory files cannot run these checks. The program digest does not pin the interpreter, imported code, compiler, environment or remote services. Pin those independently in the runner as needed.
+An executable missing at assignment prevents a start. A changed, missing or unlaunchable checker at execution records `unavailable`. A signal or the execution deadline (30 seconds by default) records `interrupted`. A host that forbids executable memory files cannot run these checks. The program digest does not pin the interpreter, imported code, compiler, environment or remote services. Pin those independently in the runner as needed.
+
+For [external projects](projects.md) the host can set `check_timeout_seconds`
+in the profile. The driver passes this as `YARD_CHECK_TIMEOUT_SECONDS`
+to the native supervisor. A direct caller can also set it to a decimal
+integer between 1 and 3600. An invalid limit makes the check unavailable.
+Slopyard's own driver ignores that environment variable. The host controls
+the time budget for each run independently of the saved program digests.
 
 The [Slop exercise](../tests/slop-attempts.sh) checks two edits to the overlap counter. Both pass Slop Focus. Only one reports two occurrences of `ana` in `banana`. Other languages use the same executable interface. Neither the compiler nor a successful check promotes a candidate into shared state.
 
@@ -135,8 +142,8 @@ if the earlier worker has since taken another checkpoint.
 
 | Location | Contents |
 | --- | --- |
-| `STORE/blobs` and `STORE/snapshots` | The existing v1 object store, including submitted candidates even if their checks fail |
-| `RUNS/.checkpoints` | Separate plaintext v1 store for whole-workspace recovery |
+| `STORE/blobs` and `STORE/snapshots` | The existing object store, including submitted candidates even if their checks fail |
+| `RUNS/.checkpoints` | Separate plaintext snapshot store for whole-workspace recovery |
 | `RUNS/ATTEMPT/state` | Checksummed local record, atomically replaced under a per-attempt directory lock |
 | `RUNS/ATTEMPT/work` | Disposable worker files |
 | `RUNS/ATTEMPT/check` | Disposable copy for one verifier |

@@ -1,0 +1,15 @@
+{
+  "type": "yard.project.v1",
+  "mirror": "mirror",
+  "runner": "runner",
+  "checks": [
+    "check"
+  ],
+  "check_timeout_seconds": 1200,
+  "templates": {
+    ".env.example": "3bb91e2fe4d6967bf1c677f2fccf84ed3328e54cc60ef8301e34a32540b631de",
+    ".repos/alchemy/examples/cloudflare-better-auth/.env.example": "f8d2994687e009aeca6fcf089583bd6928bb82562156f9a24875c1e989c0bfa2",
+    ".repos/alchemy/examples/cloudflare-domain-better-auth/.env.example": "2b7064d315cd56542ca942d981ce514bc0143e5ec61bb4831680216af317dd42",
+    "infra/relay/.env.example": "c501fb325bf5daadd78f8c4b77ae21d8b0212d4b00607c7e3fa297b54176e2eb"
+  }
+}

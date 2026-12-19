@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 int yard_validate(int blobs, int fd, const char *id);
+char yard_link_kind(const char *target, size_t depth);
 
 static void init(const char *store, const char *root)
 {
@@ -117,8 +118,29 @@ static int publish(int tmp, int dir, const char *id)
     return rc;
 }
 
+/* Large projects reuse most of their blobs. Verify an existing object
+ * before syncing the disposable inode, and recheck after a racing link. */
+static bool present(int dir, const char *id)
+{
+    struct stat st;
+    if (fstatat(dir, id, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+        if (errno == ENOENT)
+            return false;
+        err(1, "inspect %s", id);
+    }
+    int existing = regular(dir, id, &st);
+    char actual[65];
+    digest(existing, NULL, -1, actual);
+    check_unchanged(existing, &st);
+    close(existing);
+    if (strcmp(actual, id))
+        errx(1, "corrupt object %s", id);
+    return true;
+}
+
+/* The caller syncs the destination directory before returning any IDs. */
 static void install(int dir, int in, const char *target, const struct stat *file,
-                    int dependencies, char id[65])
+                    int dependencies, const char *expected, char id[65])
 {
     /* The inode stays unnamed until complete, even if the process is killed. */
     int tmp = openat(dir, ".", O_TMPFILE | O_RDWR, 0600);
@@ -127,32 +149,54 @@ static void install(int dir, int in, const char *target, const struct stat *file
     digest(in, target, tmp, id);
     if (file)
         check_unchanged(in, file);
+    /* A pinned file is compared while its copy is still unnamed. */
+    if (expected && strcmp(id, expected))
+        errx(1, "pinned file does not match its expected contents");
     if (dependencies >= 0) {
         int status = yard_validate(dependencies, tmp, id);
         if (status)
             errx(status, "%s", status == 3 ? "missing blob" : "invalid manifest or blob");
     }
-    if (fchmod(tmp, 0400) < 0 || fsync(tmp) < 0)
-        err(1, "finish object");
-    if (publish(tmp, dir, id) < 0) {
-        if (errno != EEXIST)
+    if (!present(dir, id)) {
+        if (fchmod(tmp, 0400) < 0 || fsync(tmp) < 0)
+            err(1, "finish object");
+        if (publish(tmp, dir, id) < 0 && (errno != EEXIST || !present(dir, id)))
             err(1, "install %s", id);
-        struct stat st;
-        int existing = regular(dir, id, &st);
-        char actual[65];
-        digest(existing, NULL, -1, actual);
-        check_unchanged(existing, &st);
-        close(existing);
-        if (strcmp(actual, id))
-            errx(1, "corrupt object %s", id);
     }
     close(tmp);
-    if (fsync(dir) < 0)
-        err(1, "sync object directory");
 }
 
-static void put(int blobs, int parent, char *path)
+/* Lexical checks for a whole batch run before any object is written. A
+ * pin is "-" or the SHA-256 of the one classified name a batch may read. */
+static void check_batch_path(const char *path, const char *pin)
 {
+    bool pinned = strcmp(pin, "-") != 0;
+    if (pinned && (strlen(pin) != 64 || strspn(pin, "0123456789abcdef") != 64))
+        errx(1, "invalid expected contents for %s", path);
+    for (const char *p = path;;) {
+        size_t n = strcspn(p, "/");
+        bool last = !p[n];
+        if (!n || (n == 1 && p[0] == '.') || (n == 2 && !memcmp(p, "..", 2)))
+            errx(1, "invalid relative path");
+        bool template = n == 12 && !memcmp(p, ".env.example", 12);
+        bool secret = (n == 4 && !memcmp(p, ".env", 4)) || (n > 4 && !memcmp(p, ".env.", 5));
+        if (secret && !(last && pinned && template))
+            errx(1, "refusing classified path: %s", path);
+        if (last) {
+            if (pinned && !template)
+                errx(1, "expected contents given for an ordinary path: %s", path);
+            return;
+        }
+        p += n + 1;
+    }
+}
+
+/* Consumes parent. Each component is opened without following links. */
+static void put(int blobs, int parent, char *path, const char *pin, FILE *out)
+{
+    size_t depth = 0;
+    for (const char *p = path; *p; p++)
+        depth += *p == '/';
     char *name;
     for (;;) {
         name = strsep(&path, "/");
@@ -168,13 +212,17 @@ static void put(int blobs, int parent, char *path)
     if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) < 0)
         err(1, "%s", name);
     char id[65];
+    if (pin && !S_ISREG(st.st_mode))
+        errx(1, "pinned path is not a regular file: %s", name);
     if (S_ISDIR(st.st_mode)) {
-        puts("d -");
+        fputs("d -\n", out);
     } else if (S_ISREG(st.st_mode)) {
         int in = regular(parent, name, &st);
-        install(blobs, in, NULL, &st, -1, id);
+        if (pin && st.st_mode & 0111)
+            errx(1, "pinned file is executable: %s", name);
+        install(blobs, in, NULL, &st, -1, pin, id);
         close(in);
-        printf("%c %s\n", st.st_mode & 0111 ? 'x' : 'f', id);
+        fprintf(out, "%c %s\n", st.st_mode & 0111 ? 'x' : 'f', id);
     } else if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX + 1];
         ssize_t n = readlinkat(parent, name, target, sizeof(target));
@@ -183,20 +231,43 @@ static void put(int blobs, int parent, char *path)
         if (!n || n == sizeof(target) || target[0] == '/' || memchr(target, 0, n))
             errx(1, "invalid link target: %s", name);
         target[n] = '\0';
-        for (const char *p = target; *p; ) {
-            size_t len = strcspn(p, "/");
-            if (len == 2 && !memcmp(p, "..", 2))
-                errx(1, "unsafe link target: %s", name);
-            p += len;
-            if (*p)
-                p++;
-        }
-        install(blobs, -1, target, NULL, -1, id);
-        printf("l %s\n", id);
+        char kind = yard_link_kind(target, depth);
+        if (!kind)
+            errx(1, "unsafe link target: %s", name);
+        install(blobs, -1, target, NULL, -1, NULL, id);
+        fprintf(out, "%c %s\n", kind, id);
     } else {
         errx(1, "unsupported file type: %s", name);
     }
     close(parent);
+}
+
+static void put_all(int blobs, int root, int argc, char **argv, bool batch)
+{
+    if (batch) {
+        for (int i = 4; i < argc; i += 2)
+            check_batch_path(argv[i], argv[i + 1]);
+    }
+    /* Nothing is reported unless every input succeeded and all directory
+     * entries are durable. The legacy single-file verb uses the same path. */
+    char *lines = NULL;
+    size_t size = 0;
+    FILE *out = open_memstream(&lines, &size);
+    if (!out)
+        err(1, "buffer results");
+    for (int i = 4; i < argc; i += 2) {
+        int parent = fcntl(root, F_DUPFD_CLOEXEC, 0);
+        if (parent < 0)
+            err(1, "%s", argv[3]);
+        const char *pin = batch && strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
+        put(blobs, parent, argv[i], pin, out);
+    }
+    if (fclose(out) == EOF)
+        err(1, "buffer results");
+    sync_dir(blobs);
+    if (fwrite(lines, 1, size, stdout) != size)
+        err(1, "stdout");
+    free(lines);
 }
 
 int main(int argc, char **argv)
@@ -205,12 +276,14 @@ int main(int argc, char **argv)
         return yard_backup(argc, argv);
     bool initializing = argc == 4 && !strcmp(argv[1], "init");
     bool putting = argc == 5 && !strcmp(argv[1], "put");
+    bool batching = argc >= 6 && !(argc & 1) && !strcmp(argv[1], "put-batch");
     bool sealing = argc == 3 && !strcmp(argv[1], "seal");
     bool storing = argc == 3 && !strcmp(argv[1], "blob");
     bool opening = argc == 3 && !strcmp(argv[1], "open");
     bool hashing = argc == 2 && !strcmp(argv[1], "hash");
-    if (!initializing && !putting && !sealing && !storing && !opening && !hashing)
+    if (!initializing && !putting && !batching && !sealing && !storing && !opening && !hashing)
         errx(1, "usage: yard-io init STORE ROOT | put STORE ROOT RELPATH | "
+                "put-batch STORE ROOT RELPATH EXPECTED [RELPATH EXPECTED ...] | "
                 "seal STORE | blob STORE | open STORE | hash");
 
     if (hashing) {
@@ -224,7 +297,8 @@ int main(int argc, char **argv)
         if (!opening) {
             char id[65];
             install(sealing ? snapshots : blobs, STDIN_FILENO, NULL, NULL,
-                    sealing ? blobs : -1, id);
+                    sealing ? blobs : -1, NULL, id);
+            sync_dir(sealing ? snapshots : blobs);
             puts(id);
         }
         close(blobs);
@@ -239,7 +313,8 @@ int main(int argc, char **argv)
             int store = directory(AT_FDCWD, argv[2]);
             check_location(argv[3], argv[2], false);
             int blobs = directory(store, "blobs");
-            put(blobs, root, argv[4]);
+            put_all(blobs, root, argc, argv, batching);
+            close(root);
             close(blobs);
             close(store);
         }

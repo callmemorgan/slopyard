@@ -9,6 +9,12 @@ A contributor can keep using GitHub. The runner can inspect the contributor's
 change, test it with local work, and decide whether to adopt the result.
 Publication is a separate operation.
 
+For an [external project](projects.md), use `./dev --project FILE github`
+in place of `./dev github` throughout. The helper uses the configured
+mirror and checks. It reads all tracked files, including ignored files
+already present in the Git tree. One batch reader streams the raw blobs.
+Exact template pins apply to every imported tree and every round trip.
+
 ## Review a pull request
 
 ```sh

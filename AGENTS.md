@@ -23,6 +23,10 @@ had never existed and humans had never written software?”
 - `make check` exercises storage, runner and recovery. `make check-dev`
   tests the project helper against a disposable Git mirror. Use an absolute
   `SLOP_DIR` pointing at the built compiler when building inside an attempt.
-- Keep the v1 snapshot format readable by the standalone C recovery tool.
+- For another project, use [an external profile](docs/projects.md) with
+  its own mirror, trusted checks and runner. Do not run its checks on
+  unreviewed changes.
+- Preserve v1 IDs. Use v2 only for parent-relative links. Keep both
+  formats readable by the standalone C recovery tool.
   Changes to the runner should preserve existing attempts and check
   behavior across a rebuild with `make bootstrap`.

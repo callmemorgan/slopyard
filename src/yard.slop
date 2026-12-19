@@ -1,6 +1,6 @@
 use store.{local,snapshots,get,verify}
 use files.{restore}
-use workspace.{save}
+use workspace.{save_tree,templates,approve}
 use history.{diff,valid_id}
 use handoff.{capture,resolve}
 use runner.{run,locked,runner_op}
@@ -11,7 +11,7 @@ use backup.{backup,verify_backup,restore_runner}
 
 fn usage()->Bytes = {
   let dst=buffer()
-  buf_append(dst,"yard save STORE ROOT\n")
+  buf_append(dst,"yard save STORE ROOT [--template PATH SHA256]...\n")
   buf_append(dst,"yard list STORE\n")
   buf_append(dst,"yard manifest STORE ID\n")
   buf_append(dst,"yard diff STORE LEFT RIGHT\n")
@@ -56,8 +56,15 @@ fn command()->Result[Bytes,Bytes] = {
   let store=local(arg(1))
   if argc()==2 && op=="list" { return snapshots(store) }
   if argc()<3 || arg(2)=="" { return Err(usage()) }
-  if argc()==3 && op=="save" {
-    let id=save(store,arg(2))?
+  if op=="save" && (argc()-3)%3==0 {
+    let t=templates()
+    let mut i=3
+    while i<argc() decreases argc()-i {
+      if arg(i)!="--template" { return Err(usage()) }
+      approve(t,arg(i+1),arg(i+2))?
+      i=i+3
+    }
+    let id=save_tree(store,arg(2),t,true)?
     return Ok(join_bytes(id,"\n"))
   }
   if argc()>=5 && op=="capture" {

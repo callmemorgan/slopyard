@@ -64,21 +64,31 @@ yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.
 
 check: check-snapshots check-agents check-loss check-backup
 
-# Each group can run independently in a fresh Yard verifier directory.
-check-snapshots: all check-stores check-inspect
+# Both verifier directories build their own runner. Split the independent
+# suites across the two worker slots in tests/check-{snapshots,agents}.
+.PHONY: check-files check-inventory check-runner check-transfers check-portable
+check-snapshots: check-stores check-files
+check-files: check-inventory
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
 	$(PYTHON) tests/handoff.py
-	$(PYTHON) tests/composition.py
+	$(PYTHON) tests/links.py
+	$(PYTHON) tests/templates.py
 
-check-agents: all
+check-agents: check-runner check-transfers
+check-runner: all
 	$(PYTHON) tests/attempts.py
 	$(PYTHON) tests/runner.py
 	$(PYTHON) tests/adoption.py
+
+check-transfers: check-portable
+	$(PYTHON) tests/composition.py
 	PYTHON="$(PYTHON)" bash tests/slop-attempts.sh "$(SLOP_DIR)"
 
-check-inspect: all
+check-inspect: check-inventory check-portable
+check-inventory: all
 	$(PYTHON) tests/inspect_runner.py
+check-portable: all
 	$(PYTHON) tests/portable.py
 
 # The multi-page loss drill runs outside the 30-second verifier deadline.
@@ -109,6 +119,7 @@ check-git: all
 check-dev: all
 	$(PYTHON) tests/dev.py
 	$(PYTHON) tests/github.py
+	$(PYTHON) tests/projects.py
 
 # Only preparation needs project history. Exercise the original single-file
 # reader against new saves with no Git, Slop or other tools on PATH.
@@ -119,7 +130,8 @@ check-v1: all
 	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) "$$stage/recover.c" \
 	  $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o "$$stage/reader"; \
 	python=$$(command -v "$(PYTHON)"); \
-	PATH= YARD_V1_READER="$$stage/reader" "$$python" tests/roundtrip.py
+	PATH= YARD_V1_READER="$$stage/reader" "$$python" tests/roundtrip.py; \
+	PATH= YARD_V1_READER="$$stage/reader" "$$python" tests/links.py
 
 bootstrap: all
 	bash tests/bootstrap.sh "$(SLOP_DIR)"

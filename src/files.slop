@@ -10,25 +10,40 @@ pub fn prepare(store:Store,root:Bytes)->Result[Unit,Bytes] = {
   Ok()
 }
 
-// The local helper streams each source into a blob. Only the kind and ID
-// need to travel through Slop's bounded subprocess output buffer.
-pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes])->Result[Vec[Bytes],Bytes] = {
+// Bound argv even for long paths. Each process opens the store once and
+// returns one kind/ID line per path, in order. The caller bounds the total
+// number of concurrent groups. File contents never travel through stdout.
+pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->Result[Vec[Bytes],Bytes] = {
   let writer=helper("yard-io")?
   let mut jobs=batch()
-  for i in 0..paths.len {
+  let mut start=0
+  while start<paths.len decreases paths.len-start {
     let mut args=Vec[Bytes]()
     args.push(writer)
-    args.push("put")
+    args.push("put-batch")
     args.push(store.path)
     args.push(root)
-    args.push(paths[i])
+    let end=if paths.len-start<32 then paths.len else start+32
+    for i in start..end {
+      args.push(paths[i])
+      args.push(if text_length(expected,i)==0 then "-" else text_get(expected,i))
+    }
     enqueue(mut jobs,args,"")
+    start=end
   }
   let results=run_batch(jobs,0)
   let mut replies=Vec[Bytes]()
   for i in 0..results.len {
-    let reply=response(results[i],"put")?
-    replies.push(reply)
+    let data=response(results[i],"put-batch")?
+    let mut pos=0
+    while pos<data.len decreases data.len-pos {
+      let end=find_byte(data,pos,10)
+      if end==data.len { return Err("truncated writer response") }
+      replies.push(data[pos..end+1])
+      pos=end+1
+    }
+    let want=if (i+1)*32<paths.len then (i+1)*32 else paths.len
+    if replies.len!=want { return Err("wrong writer response count") }
   }
   Ok(move(replies))
 }
