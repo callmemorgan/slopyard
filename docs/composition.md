@@ -5,8 +5,8 @@ can try one answer on top of the other. It checks the resulting files in
 fresh directories and leaves [adoption](adoption.md) to the runner.
 
 ```text
-yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE
-yard undo   STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE
+yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]...
+yard undo   STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]...
 ```
 
 Both commands take a passed source attempt, a new name and a target
@@ -88,7 +88,9 @@ the runner's access. Only a passed result can be adopted.
   digests. It reruns every check against the combined snapshot. A bare
   target ID carries no checks. The runner must ensure the checks cover
   the target's requirements as well. The project helper requires both
-  project suites. A change in a pinned program calls for a fresh check.
+  project suites. [Relocation](recovery.md) uses `--rebind` to supply
+  matching executable bytes at new paths. A change in a pinned program
+  calls for a fresh check.
 - A conflict before the attempt is recorded yields no verdict. A frozen
   attempt interrupted during checks can continue with `retry`. Check
   `status` after a lost reply. The private record format for derived

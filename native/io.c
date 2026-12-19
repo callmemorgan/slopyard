@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include "dirs.h"
+#include "backup.h"
 #include <limits.h>
 #include <openssl/evp.h>
 #include <stdio.h>
@@ -77,6 +78,31 @@ static void digest(int in, const char *target, int out, char hex[65])
     EVP_MD_CTX_free(ctx);
     for (size_t i = 0; i < sizeof(hash); i++)
         sprintf(hex + 2 * i, "%02x", hash[i]);
+}
+
+/* Files included in a transfer have already been named by Slop's graph
+ * walker. A new inode in the destination keeps later runner writes local.
+ * A negative destination is the layout check on a verified archive. */
+void yard_member(int parent, const char *name, int dest, uintmax_t size, const char *expected)
+{
+    struct stat st;
+    int in = regular(parent, name, &st);
+    if (st.st_nlink != 1 || (uintmax_t)st.st_size != size)
+        errx(1, "linked or changed backup member: %s", name);
+    if (dest >= 0) {
+        mode_t mode = strlen(name) == 64 ? 0400 : 0600;
+        int out = openat(dest, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+        if (out < 0)
+            err(1, "create backup member %s", name);
+        char id[65];
+        digest(in, NULL, out, id);
+        check_unchanged(in, &st);
+        if (strcmp(id, expected))
+            errx(1, "backup member changed during copy: %s", name);
+        if (fsync(out) < 0 || close(out) < 0)
+            err(1, "sync backup member %s", name);
+    }
+    close(in);
 }
 
 static int publish(int tmp, int dir, const char *id)
@@ -175,6 +201,8 @@ static void put(int blobs, int parent, char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && (!strncmp(argv[1], "backup-", 7) || !strncmp(argv[1], "restore-", 8)))
+        return yard_backup(argc, argv);
     bool initializing = argc == 4 && !strcmp(argv[1], "init");
     bool putting = argc == 5 && !strcmp(argv[1], "put");
     bool sealing = argc == 3 && !strcmp(argv[1], "seal");

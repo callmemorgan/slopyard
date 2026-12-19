@@ -80,9 +80,14 @@ class GitHub(ProjectCase):
         self.assertEqual((self.repo / "source").read_text(), "old\n")
         self.assertIn(b"+remote", self.dev("github", "diff", "pr"))
         self.dev("adopt", "pr", fail=True)
+        for action in ("resume", "recheck"):
+            self.dev(action, "bypass", "pr", fail=True)
+            self.assertFalse((self.runs / "bypass").exists())
         self.dev("github", "check", "wrong", "pr", "--trust", result["github"]["after"], fail=True)
         self.assertFalse((self.runs / "wrong").exists())
         checked = self.check(result)
+        self.dev("recheck", "untrusted", "checked", fail=True)
+        self.assertFalse((self.runs / "untrusted").exists())
         self.assertEqual(checked["status"], "passed")
         self.assertEqual(checked["candidate"], result["candidate"])
         self.assertEqual(checked["github"], result["github"])
@@ -112,6 +117,17 @@ class GitHub(ProjectCase):
                       self.origin("log", "-1", "--format=%B", "main"))
         self.assertEqual(self.dev("verify-mirror")["snapshot"], result["candidate"])
         self.assertEqual(self.publish("--push")["status"], "in-sync")
+
+    def test_relocated_undo_of_an_adopted_import(self):
+        (self.writer / "source").write_text("remote\n")
+        self.send("refs/pull/12/head")
+        self.check(self.incoming())
+        adopted = self.dev("adopt", "checked")
+        self.repo = self.repo.rename(self.repo.parent / "relocated")
+        self.dev("replay", "unreviewed", "checked", fail=True)
+        inverse = self.dev("undo", "inverse", "checked")
+        self.assertEqual(inverse["candidate"], self.seed["snapshot"])
+        self.assertEqual(self.dev("adopt", "inverse")["previous"], adopted["id"])
 
     def test_branch_import_preserves_accepted_upstream_parent(self):
         self.local_edit()

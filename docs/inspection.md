@@ -104,18 +104,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 id=$(./dev current | python3 -c 'import json, sys; print(json.load(sys.stdin)["snapshot"])')
 ./yard-recover restore .yard "$id" "$tmp/project"
-pin=$(cat "$tmp/project/slop.snapshot")
 revision=$(cat "$tmp/project/slop.version")
 mkdir "$tmp/slop"
 git -C "${SLOP_DIR:-.toolchain/sloplang}" archive "$revision" | tar -xf - -C "$tmp/slop"
-test "$(./yard save "$tmp/test-store" "$tmp/slop")" = "$pin"
-test "$(./yard save .yard "$tmp/slop")" = "$pin"
+./dev compiler save "$tmp/slop"
 ./dev inspect
 ```
 
 A trusted offline copy can supply the same clean source instead of a Git
 export. Saving the compiler adds a standalone snapshot and changes the
-generation. The selected project and decision stay fixed.
+generation if that ID was absent. The selected project and decision stay fixed.
+Use `./dev compiler restore DEST` to recover the verified source into a
+new directory. See [moving a runner](recovery.md) for checker relocation.
 
 ## Generation identity
 
@@ -152,12 +152,14 @@ A matching digest does not authenticate a writer.
 a stopped copy at new paths, including damage to history beyond one page.
 The drill removes its original source, restores a stand-in compiler and the
 selected project with the independent reader, resumes the saved work with
-a trusted checker at the original path, and adopts another result.
+a trusted checker at a new path, adopts another result and backs up the
+new generation. `make check-backup` covers malformed generations,
+concurrent publication, interruption and independent restores.
 `make bootstrap` compares reports across an actual rebuild of both projects.
 `make check-dev` covers the adopted compiler requirement.
 
-This milestone inspects existing stores. It does not produce a portable
-archive, relocate checkers, coordinate live copies, encrypt checkpoints or
-delete old objects. A runner's files and markers must be readable and
-owned as required by the local runner. Keep trusted backups of the two
-roots together and retain an independent reader and trusted IDs.
+Inspection leaves existing stores unchanged. It does not copy data, run
+checkers, coordinate live writers, encrypt checkpoints or delete old
+objects. A runner's files and markers must be readable and owned as
+required by the local runner. Use the [recovery commands](recovery.md)
+to preserve both roots. Retain an independent reader and trusted IDs.

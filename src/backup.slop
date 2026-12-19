@@ -1,0 +1,97 @@
+// Recovery is a one-way copy of a stopped runner. The verified graph
+// supplies the file list. Only the filesystem bridge can publish a stage.
+use std.tree.{trim_slashes}
+use host.{invoke}
+use history.{valid_id}
+use inspection.{Mode,Scan,scan}
+use attempt_json.{quote}
+
+fn child(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
+
+fn token(reply:Bytes)->Result[Bytes,Bytes] = {
+  if reply.len!=33 || reply[32]!=10 { return Err("expected private staging name") }
+  for i in 0..32 {
+    if !contains("0123456789abcdef",reply[i]) { return Err("invalid private staging name") }
+  }
+  Ok(reply[0..32])
+}
+
+fn receipt(g:Scan,status instance:Bytes)->Bytes = {
+  let dst=buffer()
+  let restore=instance!=""
+  buf_append(dst,if restore then "{\"type\":\"restore.v1\"" else "{\"type\":\"backup.v1\"")
+  buf_append(dst,",\"status\":")
+  quote(dst,status)
+  buf_append(dst,",\"generation\":")
+  quote(dst,g.generation)
+  buf_append(dst,",\"decision\":")
+  quote(dst,g.head)
+  buf_append(dst,",\"snapshot\":")
+  quote(dst,g.selected)
+  buf_append(dst,",\"external_checkers\":")
+  buf_append(dst,g.external)
+  if restore {
+    buf_append(dst,",\"instance\":")
+    quote(dst,instance)
+    buf_append(dst,",\"pending\":")
+    buf_append(dst,g.actions)
+  }
+  buf_append(dst,"}\n")
+  buf_take_bytes(dst)
+}
+
+// A restored pair must independently produce the same logical identity
+// and physical inventory. A backup must also carry that exact manifest.
+fn verify_pair(dir expected:Bytes,required:WordMap,backup:Bool)->Result[Scan,Bytes] = {
+  let g=scan(child(dir,"store"),child(dir,"runs"),required,expected,Archive)?
+  if backup {
+    let result=invoke("yard-io","backup-check",dir,"","",g.files)?
+    if result!="ok\n" { return Err("cannot verify backup manifest") }
+  }
+  Ok(g)
+}
+
+fn existing(vault:Bytes,g:Scan,required:WordMap)->Result[Bytes,Bytes] = {
+  let found=verify_pair(child(vault,g.generation),g.generation,required,true)?
+  if found.files!=g.files { return Err("different inventory at generation") }
+  Ok(receipt(g,"existing",""))
+}
+
+pub fn backup(store runs vault expected:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
+  let g=scan(store,runs,required,expected,Export)?
+  let staged=invoke("yard-io","backup-stage",store,runs,vault,g.files)?
+  if staged=="existing\n" { return existing(vault,g,required) }
+  let nonce=token(staged)?
+  let path=child(vault,join_bytes(".yard-backup-",nonce))
+  let copy=verify_pair(path,g.generation,required,true)?
+  // Immutable objects alone cannot make a live walk consistent. Writers
+  // must stay drained. Refuse to publish observed changes during copying.
+  let current=scan(store,runs,required,g.generation,Export)?
+  if copy.files!=g.files || current.files!=g.files { return Err("backup inventory changed") }
+  let result=invoke("yard-io","backup-publish",vault,g.generation,nonce,g.files)?
+  if result=="existing\n" { return existing(vault,g,required) }
+  if result!="ok\n" { return Err("cannot publish backup") }
+  Ok(receipt(g,"created",""))
+}
+
+pub fn verify_backup(vault id:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
+  if !valid_id(id) { return Err("expected generation ID") }
+  let g=verify_pair(child(vault,id),id,required,true)?
+  Ok(receipt(g,"verified",""))
+}
+
+pub fn restore_runner(vault id destination:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
+  if !valid_id(id) { return Err("expected generation ID") }
+  let g=verify_pair(child(vault,id),id,required,true)?
+  let dest=trim_slashes(destination)
+  let nonce=token(invoke("yard-io","restore-stage",vault,id,dest,g.files)?)?
+  let slash=rfind_byte(dest,dest.len,47)
+  let parent=if slash==dest.len then "" else dest[0..slash+1]
+  let stage=join_bytes(parent,join_bytes(".yard-restore-",nonce))
+  let copy=verify_pair(stage,id,required,false)?
+  if copy.files!=g.files { return Err("restored inventory differs from backup") }
+  let output=receipt(g,"restored",nonce)
+  let result=invoke("yard-io","restore-publish",dest,nonce,"",output)?
+  if result!="ok\n" { return Err("cannot publish restored runner") }
+  Ok(output)
+}

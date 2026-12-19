@@ -168,6 +168,66 @@ class Development(ProjectCase):
         self.dev("patch", fail=True)
         self.assertEqual((self.repo / "source").read_text(), "local\n")
 
+    def test_relocated_installation_rebinds_project_checks(self):
+        # Distinct bytes make both digest and positional rebinding observable.
+        for number, program in enumerate(self.checks):
+            program.write_text(program.read_text() + f"# check {number}\n")
+        self.dev("start", "first", "source")
+        (self.runs / "first/work/source").write_text("first\n")
+        first = self.dev("finish", "first")
+        self.dev("adopt", "first")
+        self.dev("start", "other", "drop")
+        (self.runs / "other/work/drop").write_text("other\n")
+        other = self.dev("finish", "other")
+        self.dev("start", "saved", "source")
+        (self.runs / "saved/work/source").write_text("checkpoint\n")
+        saved = self.dev("checkpoint", "saved")
+
+        old_repo, old_checks = self.repo, self.checks
+        (self.repo / ".git").rename(self.repo.parent / "git-away")
+        self.repo = self.repo.parent / "relocated mirror"
+        old_repo.rename(self.repo)
+        self.runs = self.repo / ".yard-runs"
+        self.checks = [self.repo / "tests" / program.name for program in old_checks]
+        self.assertFalse(old_repo.exists())
+        self.assertFalse(any(program.exists() for program in old_checks))
+
+        original = self.checks[0].read_bytes()
+        self.checks[0].write_text("#!/bin/sh\nexit 0\n# wrong bytes\n")
+        self.dev("resume", "mismatch", "saved", fail=True)
+        self.checks[0].write_bytes(original)
+        displaced = self.repo.parent / "displaced-check"
+        self.checks[1].rename(displaced)
+        self.dev("resume", "missing-check", "saved", fail=True)
+        displaced.replace(self.checks[1])
+
+        resumed = self.dev("resume", "continued", "saved")
+        self.assertEqual(resumed["resumed_from"], saved["checkpoint"])
+        self.assertEqual((self.runs / "continued/work/source").read_text(), "checkpoint\n")
+        (self.runs / "continued/work/source").write_text("continued\n")
+        self.assertEqual(self.dev("finish", "continued")["status"], "passed")
+        chosen = self.dev("adopt", "continued")
+        self.assertEqual(self.dev("current"), chosen)
+
+        # A historical attempt can be verified afresh, but rechecking does not
+        # make its original job current or rewrite the old evidence.
+        fresh = self.dev("recheck", "fresh-first", "first")
+        self.assertEqual((fresh["status"], fresh["candidate"]), ("passed", first["candidate"]))
+        self.dev("adopt", "fresh-first", fail=True)
+        self.assertEqual(self.dev("current"), chosen)
+
+        combined = self.dev("replay", "combined", "other")
+        self.assertEqual(combined["status"], "passed")
+        chosen = self.dev("adopt", "combined")
+        inverse = self.dev("undo", "inverse", "continued")
+        self.assertEqual(inverse["status"], "passed")
+        chosen = self.dev("adopt", "inverse")
+        self.dev("undo", "bad-inverse", "first", fail=True)
+        self.assertEqual(self.dev("current"), chosen)
+        self.assertEqual(self.dev("status", "first"), first)
+        self.assertEqual(self.dev("status", "other"), other)
+        self.assertEqual(self.dev("status", "saved"), saved)
+
 
 class Inspection(ProjectCase):
     """Project readiness comes from the adopted snapshot, never the checkout."""
@@ -228,6 +288,104 @@ class Inspection(ProjectCase):
 
     def hide_git(self):
         (self.repo / ".git").rename(self.repo.parent / "git-away")
+
+    def stored_tree(self):
+        return {str(path.relative_to(self.store)): None if path.is_dir() else path.read_bytes()
+                for path in self.store.rglob("*")}
+
+    def test_compiler_save_and_restore_use_the_adopted_pin(self):
+        # Either executable would leave a marker if recovery tried to run it.
+        for name in ("slop", "slopc"):
+            program = self.tree / name
+            program.write_text(f"#!/bin/sh\n: > '{self.sentinel}'\n")
+            program.chmod(0o755)
+        self.compiler = self.save(self.repo.parent / "trusted compiler")
+        self.adopt_pin("compiler-pin", (self.compiler + "\n").encode())
+        self.hide_git()
+        (self.repo / "slop.snapshot").write_text("0" * 64 + "\n")
+        decision = self.dev("current")
+        before = self.stored_tree()
+        missing = self.repo.parent / "missing"
+        self.dev("compiler", "restore", missing, fail=True)
+        self.assertFalse(missing.exists())
+
+        wrong = self.repo.parent / "wrong compiler"
+        shutil.copytree(self.tree, wrong)
+        (wrong / "slopc.c").write_text("int wrong;\n")
+        self.dev("compiler", "save", wrong, fail=True)
+        self.assertEqual(self.stored_tree(), before)
+        self.dev("compiler", "save", self.repo.parent / "absent compiler", fail=True)
+        self.assertEqual(self.stored_tree(), before)
+
+        saved = self.dev("compiler", "save", self.tree)
+        self.assertEqual(saved["snapshot"], self.compiler)
+        self.dev("compiler", "restore", self.runs / "misplaced", fail=True)
+        self.assertFalse((self.runs / "misplaced").exists())
+        (self.tree / "slopc.c").write_text("int changed;\n")
+        occupied = self.repo.parent / "occupied"
+        occupied.mkdir()
+        marker = occupied / "keep"
+        marker.write_text("keep\n")
+        self.dev("compiler", "restore", occupied, fail=True)
+        self.assertEqual(list(occupied.iterdir()), [marker])
+        self.assertEqual(marker.read_text(), "keep\n")
+
+        restored = self.repo.parent / "restored compiler"
+        reply = self.dev("compiler", "restore", restored)
+        self.assertEqual(reply["snapshot"], self.compiler)
+        roundtrip = subprocess.check_output(
+            [self.repo / "yard", "save", self.repo.parent / "roundtrip store", restored]
+        ).decode().strip()
+        self.assertEqual(roundtrip, self.compiler)
+        self.assertFalse(self.sentinel.exists())
+        self.assertEqual(self.dev("current"), decision)
+
+    def test_compiler_commands_require_an_adopted_pin(self):
+        before = self.stored_tree()
+        decision = self.dev("current")
+        self.dev("compiler", "save", self.tree, fail=True)
+        self.assertEqual(self.stored_tree(), before)
+        restored = self.repo.parent / "without pin"
+        self.dev("compiler", "restore", restored, fail=True)
+        self.assertFalse(restored.exists())
+        self.assertEqual(self.stored_tree(), before)
+        self.assertEqual(self.dev("current"), decision)
+
+    def test_project_backup_and_independent_restore(self):
+        self.adopt_pin("pin", (self.compiler + "\n").encode())
+        vault = self.repo.parent / "vault"
+        self.dev("backup", vault, fail=True)
+        self.assertFalse(vault.exists())
+        self.dev("compiler", "save", self.tree)
+        self.dev("start", "work", "source")
+        (self.runs / "work/work/source").write_text("at checkpoint\n")
+        checkpoint = self.dev("checkpoint", "work")["checkpoint"]
+        self.hide_git()
+        (self.repo / "yard_git.py").unlink()
+        before = self.dev("inspect")
+        self.dev("backup", vault, "--expect", "0" * 64, fail=True)
+        self.assertFalse(vault.exists())
+        saved = self.dev("backup", vault, "--expect", before["generation"])
+        self.assertEqual(saved["generation"], before["generation"])
+        self.dev("--runner", vault / saved["generation"], "inspect", fail=True)
+        dest = self.repo.parent / "second runner"
+        subprocess.check_output([self.repo / "yard", "restore-runner", vault,
+                                 saved["generation"], dest], env={"PATH": ""})
+
+        def worker(*args, **kw):
+            return self.dev("--runner", dest, *args, **kw)
+
+        self.assertEqual(worker("inspect"), before)
+        worker("github", "publish", fail=True)
+        worker("compiler", "restore", self.repo.parent / "recovered slop")
+        resume = worker("resume", "again", "work")
+        self.assertEqual(resume["resumed_from"], checkpoint)
+        self.assertEqual(worker("finish", "again")["status"], "passed")
+        adopted = worker("adopt", "again")
+        self.assertEqual(adopted["previous"], before["decision"])
+        second = worker("backup", vault)
+        self.assertNotEqual(second["generation"], saved["generation"])
+        self.assertEqual(self.dev("inspect"), before)
 
     def test_missing_pin_ignores_the_live_checkout(self):
         self.save(self.store)

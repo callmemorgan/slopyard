@@ -122,10 +122,6 @@ done
 
 slop_id=$(handoff slop "$pristine_slop")
 yard_id=$(handoff yard "$pristine_yard")
-"$project/yard-recover" restore "$store" "$slop_id" "$restored_slop"
-"$project/yard-recover" restore "$store" "$yard_id" "$restored_yard"
-compare_trees slop "$pristine_slop" "$restored_slop"
-compare_trees yard "$pristine_yard" "$restored_yard"
 
 runs=$tmp/attempts
 "$project/yard" seed "$store" "$runs" "$yard_id" > /dev/null
@@ -134,14 +130,34 @@ runs=$tmp/attempts
 printf 'checkpoint' > "$runs/original/work/answer.txt"
 printf 'private draft\n' > "$runs/original/work/scratch.txt"
 "$project/yard" checkpoint "$store" "$runs" original --note 'append resumed' > /dev/null
-"$project/yard" finish "$store" "$runs" original interrupted > /dev/null
-"$project/yard" clean "$store" "$runs" original > /dev/null
+printf 'unrecorded\n' > "$runs/original/work/answer.txt"
 "$project/yard" inspect "$store" "$runs" --require "$slop_id" > "$tmp/before.json"
 
+# Recover both source trees with the original runner gone. Build from
+# the independent reader's output before activating any copied attempts.
+vault=$tmp/vault
+saved=$("$project/yard" backup "$store" "$runs" "$vault" --require "$slop_id" --require "$yard_id")
+[[ $saved =~ \"generation\":\"([0-9a-f]{64})\" ]] || fail "missing generation receipt"
+generation=${BASH_REMATCH[1]}
+rm -rf -- "$store" "$runs"
+mv "$tmp/check-result" "$tmp/relocated check"
+"$project/yard-recover" restore "$vault/$generation/store" "$slop_id" "$restored_slop"
+"$project/yard-recover" restore "$vault/$generation/store" "$yard_id" "$restored_yard"
+compare_trees slop "$pristine_slop" "$restored_slop"
+compare_trees yard "$pristine_yard" "$restored_yard"
 make -C "$restored_slop" check
 make -C "$restored_yard" SLOP_DIR="$restored_slop" all
 rebuilt_yard=$restored_yard/yard
 [[ -x $rebuilt_yard ]] || fail "rebuilt Yard is not executable"
+
+"$rebuilt_yard" verify-backup "$vault" "$generation" --require "$slop_id" > /dev/null
+"$rebuilt_yard" restore-runner "$vault" "$generation" "$tmp/new runner" > "$tmp/receipt"
+cmp "$tmp/receipt" "$tmp/new runner/restore.json"
+store=$tmp/new\ runner/store
+runs=$tmp/new\ runner/runs
+test ! -e "$runs/original/work"
+"$rebuilt_yard" inspect "$store" "$runs" --expect "$generation" --require "$slop_id" | cmp - "$tmp/before.json"
+printf 'Offline generation recovery passed.\n'
 
 new_slop_id=$(save_snapshot "$rebuilt_yard" "$pristine_slop")
 new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
@@ -152,10 +168,11 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 "$rebuilt_yard" resolve "$store" bootstrap slop "$slop_id" < "$tmp/slop.json"
 "$rebuilt_yard" resolve "$store" bootstrap yard "$yard_id" < "$tmp/yard.json"
 
-# The rebuilt runner must recover the pending work and its original checker.
-"$rebuilt_yard" inspect "$store" "$runs" --require "$slop_id" | cmp - "$tmp/before.json"
-"$rebuilt_yard" resume "$store" "$runs" replacement original > /dev/null
+# Only this explicit call binds the trusted verifier at its new location.
+"$rebuilt_yard" resume "$store" "$runs" replacement original \
+    --rebind "$tmp/relocated check" > /dev/null
 test -f "$runs/replacement/work/scratch.txt"
+test "$(cat "$runs/replacement/work/answer.txt")" = checkpoint
 printf ' resumed\n' >> "$runs/replacement/work/answer.txt"
 export YARD_BOOTSTRAP_INSTALL=$restored_yard
 cp -L "$rebuilt_yard" "$restored_yard/next"

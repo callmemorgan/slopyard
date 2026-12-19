@@ -213,8 +213,15 @@ class InspectLoss(unittest.TestCase):
             sorted([(self.pins[0], True, True), (self.pins[1], False, False)]),
         )
 
-        store, runs = self.copy(self.site)
+        vault, restored = self.home / "vault", self.home / "restored"
+        generation = before["generation"]
+        saved = record("backup", self.store, self.runs, vault,
+                       "--expect", generation, "--require", self.compiler)
+        self.assertEqual(saved["generation"], generation)
         shutil.rmtree(self.site)
+        receipt = record("restore-runner", vault, generation, restored, "--require", self.compiler)
+        self.assertEqual(receipt["decision"], head["id"])
+        store, runs = restored / "store", restored / "runs"
         wanted = sorted((self.compiler, head["snapshot"]))
         after = self.inspect(
             store, runs, *(arg for oid in wanted for arg in ("--require", oid)),
@@ -225,23 +232,23 @@ class InspectLoss(unittest.TestCase):
         )
         self.assertEqual({**after, "required": []}, {**before, "required": []})
 
-        # Recovery reads only the copy. The adopted tree returns the stored
-        # checker to its pinned path and names the compiler to restore.
-        self.site.mkdir()
-        text(RECOVER, "restore", store, after["snapshot"], self.checkout)
-        self.assertEqual((self.checkout / "value").read_text(), f"v{ADOPTIONS:02d}\n")
-        self.assertEqual(sha((self.checkout / "check").read_bytes()), self.pins[0])
-        pin = (self.checkout / "slop.snapshot").read_text().strip()
+        # The test controls and trusts this fixture's checker. Neither the
+        # original program path nor a compiler installation survives.
+        checkout = self.home / "new checkout"
+        text(RECOVER, "restore", store, after["snapshot"], checkout)
+        self.assertEqual((checkout / "value").read_text(), f"v{ADOPTIONS:02d}\n")
+        self.assertEqual(sha((checkout / "check").read_bytes()), self.pins[0])
+        pin = (checkout / "slop.snapshot").read_text().strip()
         self.assertEqual(pin, self.compiler)
-        text(RECOVER, "restore", store, pin, self.site / "toolchain")
-        self.assertEqual(text(self.site / "toolchain/slop"), "surrogate\n")
+        text(RECOVER, "restore", store, pin, self.home / "toolchain")
+        self.assertEqual(text(self.home / "toolchain/slop"), "surrogate\n")
 
         # Work continues under a new name with the original pins and grant.
         self.assertEqual(record("current", store, runs), head)
-        resumed = record("resume", store, runs, "next", "child")
+        resumed = record("resume", store, runs, "next", "child", "--rebind", checkout / "check")
         self.assertEqual(
             (resumed["from"], resumed["resumed_from"], resumed["checks"]),
-            ("child", child["checkpoint"], child["checks"]),
+            ("child", child["checkpoint"], [{**child["checks"][0], "program": str(checkout / "check")}]),
         )
         self.assertEqual((runs / "next/work/notes").read_text(), "child draft\n")
         (runs / "next/work/value").write_text("after the loss\n")
@@ -260,6 +267,8 @@ class InspectLoss(unittest.TestCase):
         self.assertEqual([latest[key] for key in RELATIONS], [done[key] for key in RELATIONS])
         self.assertEqual(final["checkpoints"]["snapshots"], points["snapshots"])
         self.assertNotEqual(final["generation"], before["generation"])
+        self.assertEqual(record("backup", store, runs, vault)["generation"], final["generation"])
+        self.assertEqual(record("verify-backup", vault, generation)["decision"], head["id"])
 
     def test_history_beyond_the_first_page_is_still_evidence(self):
         old = self.decisions[1]

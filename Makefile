@@ -10,7 +10,7 @@ CRYPTO_LIBDIR ?= $(shell $(PKG_CONFIG) --variable=libdir libcrypto)
 CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
-.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-v1 check-git check-dev bootstrap clean FORCE
+.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-backup check-v1 check-git check-dev bootstrap clean FORCE
 all: yard yard-io yard-recover yard-run
 
 # Network access is restricted to this explicit opt-in step.
@@ -53,7 +53,7 @@ define link_native
 	mv -Tf "$$stage/$@" "$@"
 endef
 
-yard-io: native/io.c native/recover.c native/dirs.h
+yard-io: native/io.c native/backup.c native/backup.h native/recover.c native/dirs.h
 	$(call link_native,-DYARD_WRITER)
 
 yard-recover: native/recover.c
@@ -62,7 +62,7 @@ yard-recover: native/recover.c
 yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.h
 	$(call link_native)
 
-check: check-snapshots check-agents check-loss
+check: check-snapshots check-agents check-loss check-backup
 
 # Each group can run independently in a fresh Yard verifier directory.
 check-snapshots: all check-stores check-inspect
@@ -79,10 +79,15 @@ check-agents: all
 
 check-inspect: all
 	$(PYTHON) tests/inspect_runner.py
+	$(PYTHON) tests/portable.py
 
 # The multi-page loss drill runs outside the 30-second verifier deadline.
 check-loss: all
 	$(PYTHON) tests/inspect_loss.py
+
+check-backup: all
+	$(PYTHON) tests/backup.py
+	$(PYTHON) tests/backup_crash.py
 
 # Exercise the same Slop capture code with two implementations of store.
 # Only the temporary test stage can see the in-memory implementation.

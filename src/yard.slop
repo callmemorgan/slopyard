@@ -7,6 +7,7 @@ use runner.{run,locked,runner_op}
 use adoption.{decision_op,decide,decide_locked}
 use inspection.{inspect}
 use inspection_json.{Report}
+use backup.{backup,verify_backup,restore_runner}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -20,23 +21,26 @@ fn usage()->Bytes = {
   buf_append(dst,"yard resolve STORE ALIAS OPERATION [PRIOR_ID] < receipt.json\n")
   buf_append(dst,"yard start STORE RUNS ATTEMPT JOB BASE [--allow PATH | --fixed PATH]... [--check PROGRAM]...\n")
   buf_append(dst,"yard checkpoint STORE RUNS ATTEMPT [--note TEXT]\n")
-  buf_append(dst,"yard resume STORE RUNS NEW_ATTEMPT FROM_ATTEMPT\n")
+  buf_append(dst,"yard resume STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM]...\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT < answer.json\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT ready [--output PATH | --delete PATH]... [--note TEXT]\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT partial|interrupted|report|infeasible [--note TEXT]\n")
   buf_append(dst,"yard status STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard retry STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
-  buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--check PROGRAM]...\n")
+  buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM]... | [--check PROGRAM]...\n")
   buf_append(dst,"yard propose STORE RUNS ATTEMPT JOB BASE BEFORE AFTER --allow PATH ... [--note TEXT]\n")
-  buf_append(dst,"yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE\n")
-  buf_append(dst,"yard undo STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE\n")
+  buf_append(dst,"yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]...\n")
+  buf_append(dst,"yard undo STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]...\n")
   buf_append(dst,"yard clean STORE RUNS ATTEMPT [--discard]\n")
   buf_append(dst,"yard seed STORE RUNS SNAPSHOT\n")
   buf_append(dst,"yard current STORE RUNS\n")
   buf_append(dst,"yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION\n")
   buf_append(dst,"yard history STORE RUNS [DECISION]\n")
   buf_append(dst,"yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]\n")
+  buf_append(dst,"yard backup STORE RUNS VAULT [--require SNAPSHOT]... [--expect GENERATION]\n")
+  buf_append(dst,"yard verify-backup VAULT GENERATION [--require SNAPSHOT]...\n")
+  buf_append(dst,"yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...\n")
   buf_take_bytes(dst)
 }
 
@@ -45,6 +49,7 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
   if decision_op(op) { return decide() }
+  if op=="backup" || op=="verify-backup" || op=="restore-runner" { return transfer(op) }
   if op=="__adoption" { return decide_locked() }
   if runner_op(op) { return run() }
   if op=="__attempt" { return locked() }
@@ -78,19 +83,34 @@ fn command()->Result[Bytes,Bytes] = {
   Err(usage())
 }
 
-fn inventory()->Result[Report,Bytes] = {
-  if argc()<3 || argc()%2!=1 || arg(1)=="" || arg(2)=="" { return Err(usage()) }
-  let required=word_map()
+fn options(first:usize,required:WordMap,expect:Bool)->Result[Bytes,Bytes] = {
+  if argc()<first || (argc()-first)%2!=0 { return Err(usage()) }
+  for i in 1..first { if arg(i)=="" { return Err(usage()) } }
   let mut expected=""
-  let mut i=3
+  let mut i=first
   while i<argc() decreases argc()-i {
     let id=arg(i+1)
     if !valid_id(id) { return Err("expected a full lowercase ID") }
-    if arg(i)=="--expect" && expected=="" then { expected=id }
+    if expect && arg(i)=="--expect" && expected=="" then { expected=id }
     else if arg(i)=="--require" then map_put(required,id,1)
     else { return Err(usage()) }
     i=i+2
   }
+  Ok(expected)
+}
+
+fn transfer(op:Bytes)->Result[Bytes,Bytes] = {
+  let required=word_map()
+  let first=if op=="verify-backup" then 3 else 4
+  let expected=options(first,required,op=="backup")?
+  if op=="backup" { return backup(arg(1),arg(2),arg(3),expected,required) }
+  if op=="verify-backup" { return verify_backup(arg(1),arg(2),required) }
+  restore_runner(arg(1),arg(2),arg(3),required)
+}
+
+fn inventory()->Result[Report,Bytes] = {
+  let required=word_map()
+  let expected=options(3,required,true)?
   inspect(arg(1),arg(2),required,expected)
 }
 

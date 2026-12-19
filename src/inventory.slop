@@ -63,22 +63,23 @@ fn stage(name:Bytes)->Bool = {
   true
 }
 
-fn metadata(name:Bytes)->Bool =
-  name=="state" || name==".yard-attempt-v1" || name==".state.tmp"
+fn metadata(name:Bytes,archive:Bool)->Bool =
+  name=="state" || name==".yard-attempt-v1" || (!archive && name==".state.tmp")
 
-pub fn read_attempt(runs key:Bytes)->Result[Bytes,Bytes] = {
+pub fn read_attempt(runs key op:Bytes)->Result[Bytes,Bytes] = {
+  let archive=op=="archive-read"
   let t=children(join_bytes(join_bytes(runs,"/"),key),false)?
   let mut has_tree=false
   for i in 1..tree_len(t) {
     let name=tree_name(t,i)
     let disposable=name=="work" || name=="check" || stage(name)
-    if disposable && tree_is(t,i,Directory) then { has_tree=true }
-    else if !metadata(name) || !tree_is(t,i,File) {
+    if !archive && disposable && tree_is(t,i,Directory) then { has_tree=true }
+    else if !metadata(name,archive) || !tree_is(t,i,File) {
       return Err("unexpected attempt entry")
     }
   }
   // Also validates the marker, even for a name with no durable record.
-  let raw=invoke("yard-run","read",runs,key,"","")?
+  let raw=invoke("yard-run",op,runs,key,"","")?
   // The runner persists a record before it restores any of these trees.
   if raw.len==0 && has_tree { return Err("workspace exists without its attempt record") }
   Ok(raw)
@@ -97,12 +98,12 @@ fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
   Ok(result)
 }
 
-pub fn objects(root:Bytes,log:Bool)->Result[Objects,Bytes] = {
+pub fn objects(root:Bytes,log archive:Bool)->Result[Objects,Bytes] = {
   let t=children(root,false)?
   for i in 1..tree_len(t) {
     let name=tree_name(t,i)
     let area=name=="blobs" || name=="snapshots"
-    if !(area && tree_is(t,i,Directory)) && !(log && metadata(name) && tree_is(t,i,File)) {
+    if !(area && tree_is(t,i,Directory)) && !(log && metadata(name,archive) && tree_is(t,i,File)) {
       return Err(join_bytes("unexpected entry in ",root))
     }
   }

@@ -321,8 +321,12 @@ class Runner(unittest.TestCase):
 
         # Only the durable roots move. The trusted checkers stay provisioned.
         original = self.store, self.runs
-        self.store = shutil.copytree(self.store, self.root / "another store")
-        self.runs = shutil.copytree(self.runs, self.root / "another runner")
+        vault, dest = self.root / "vault", self.root / "another runner"
+        self.cli("backup", *original, vault, "--expect", before["generation"])
+        receipt = json.loads(self.cli("restore-runner", vault, before["generation"], dest))
+        self.assertEqual([(p["attempt"], p["status"], p["action"]) for p in receipt["pending"]],
+                         [("again", "checking", "retry")])
+        self.store, self.runs = dest / "store", dest / "runs"
         copy = self.cli("inspect", self.store, self.runs, "--expect", before["generation"])
         self.assertEqual(json.loads(copy), before)
         self.assertEqual(results(self.action("status", key="again")), ["passed", None])
@@ -335,6 +339,23 @@ class Runner(unittest.TestCase):
         self.assertEqual(after["decision"], seed["id"])
         self.assertEqual(after["source"], before["source"])
         self.assertEqual(json.loads(self.cli("inspect", *original)), before)
+
+        # Remove the recorded program paths. A retry cannot use the old
+        # first result. Abandoning on a second restore allows a fresh binding.
+        for name in ("retry", "abandon"):
+            dest = self.root / name
+            self.cli("restore-runner", vault, before["generation"], dest)
+        moved = [path.rename(self.root / ("other-" + path.name)) for path in (first, second)]
+        self.store, self.runs = self.root / "retry/store", self.root / "retry/runs"
+        unavailable = self.action("retry", key="again")
+        self.assertEqual(results(unavailable), ["unavailable", "unavailable"])
+        self.store, self.runs = self.root / "abandon/store", self.root / "abandon/runs"
+        abandoned = self.action("abandon", key="again")
+        self.assertEqual(results(abandoned), ["passed", "interrupted"])
+        checked = self.action("recheck", "again", "--rebind", moved[0], "--rebind", moved[1],
+                              key="here", env=b)
+        self.assertEqual(results(checked), ["failed", "passed"])
+        self.assertEqual(self.action("status", key="again"), abandoned)
 
     def test_repeated_interruption_discards_earlier_results(self):
         first, second, flags, a, b = self.opposites()

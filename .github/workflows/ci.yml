@@ -105,8 +105,14 @@ jobs:
           python3 -c 'import json,sys; assert json.load(sys.stdin)["project"]["reason"] == "compiler-snapshot-missing"' < "$RUNNER_TEMP/seed.json"
           mkdir "$RUNNER_TEMP/compiler"
           git -C .toolchain/sloplang archive "$(cat slop.version)" | tar -xf - -C "$RUNNER_TEMP/compiler"
-          test "$(./yard save .yard "$RUNNER_TEMP/compiler")" = "$(cat slop.snapshot)"
+          ./dev compiler save "$RUNNER_TEMP/compiler"
+          ./dev compiler restore "$RUNNER_TEMP/restored-compiler"
+          diff -qr --no-dereference "$RUNNER_TEMP/compiler" "$RUNNER_TEMP/restored-compiler"
           ./dev inspect > "$RUNNER_TEMP/ready.json"
+          generation=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["generation"])' < "$RUNNER_TEMP/ready.json")
+          ./dev backup "$RUNNER_TEMP/vault" --expect "$generation"
+          ./yard restore-runner "$RUNNER_TEMP/vault" "$generation" "$RUNNER_TEMP/replacement"
+          ./dev --runner "$RUNNER_TEMP/replacement" inspect --expect "$generation" | cmp - "$RUNNER_TEMP/ready.json"
       - name: Restore and rebuild both projects, then check the known compiler tree
         shell: bash
         run: |

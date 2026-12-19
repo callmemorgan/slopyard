@@ -1,0 +1,112 @@
+// A transfer manifest describes the material needed to reconstruct a
+// verified graph. Its encoding is independent of the logical generation.
+use inventory.{Inventory,Record}
+use projection.{sorted}
+use history.{hex_path,valid_id}
+use host.{invoke}
+use attempt_json.{quote,optional}
+
+fn digest(raw:Bytes)->Result[Bytes,Bytes] = {
+  let line=invoke("yard-io","hash","","","",raw)?
+  if line.len!=65 || line[64]!=10 || !valid_id(line[0..64]) { return Err("invalid file digest") }
+  Ok(line[0..64])
+}
+
+fn item(path:Bytes,n:usize,id:Bytes)->Bytes = {
+  let dst=buffer()
+  hex_path(dst,path)
+  buf_push(dst,32)
+  buf_append(dst,number_text(n))
+  buf_push(dst,32)
+  buf_append(dst,id)
+  buf_push(dst,10)
+  buf_take_bytes(dst)
+}
+
+fn add_area(mut files:Vec[Bytes],prefix:Bytes,sizes:WordMap)->Unit = {
+  for i in 0..map_len(sizes) {
+    let id=map_key(sizes,i)
+    files.push(item(join_bytes(prefix,id),map_get(sizes,id),id))
+  }
+}
+
+// A pin is an input requirement, not permission to export an otherwise
+// unreferenced blob. Tell the next worker which programs it must provision.
+pub fn external_checkers(info:Inventory)->Bytes = {
+  let mut missing=Vec[Bytes]()
+  for i in 0..map_len(info.pins) {
+    let pin=map_key(info.pins,i)
+    if !map_has(info.source.blobs,pin) { missing.push(pin) }
+  }
+  let pins=sorted(missing)
+  let dst=buffer()
+  buf_push(dst,91)
+  for i in 0..pins.len {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,"{\"sha256\":")
+    quote(dst,pins[i])
+    buf_append(dst,",\"reason\":")
+    quote(dst,if map_get(info.pins,pins[i])==1 then "loose" else "absent")
+    buf_push(dst,125)
+  }
+  buf_push(dst,93)
+  buf_take_bytes(dst)
+}
+
+// File names come exclusively from the graph walker, never from an
+// archive's manifest. The file hashes of states also cover their headers.
+pub fn manifest(info:Inventory,chain:WordMap,in rows:Vec[Record])->Result[Bytes,Bytes] = {
+  let mut files=Vec[Bytes]()
+  let empty=digest("")?
+  files.push(item("runs/.yard-runs-v1",0,empty))
+  files.push(item("runs/.adoptions/.yard-attempt-v1",0,empty))
+  let pointer=join_bytes(info.head,"\n")
+  files.push(item("runs/.adoptions/state",pointer.len,digest(pointer)?))
+  add_area(mut files,"runs/.adoptions/blobs/",chain)
+  add_area(mut files,"store/snapshots/",info.source.snapshots)
+  add_area(mut files,"store/blobs/",info.source.blobs)
+  add_area(mut files,"runs/.checkpoints/snapshots/",info.checkpoints.snapshots)
+  add_area(mut files,"runs/.checkpoints/blobs/",info.checkpoints.blobs)
+  for i in 0..rows.len {
+    let row=rows[i]
+    let name=join_bytes("runs/",row.key)
+    files.push(item(join_bytes(name,"/.yard-attempt-v1"),0,empty))
+    files.push(item(join_bytes(name,"/state"),row.raw.len,digest(row.raw)?))
+  }
+  // Lowercase hex and a space terminator preserve raw path order.
+  let ordered=sorted(files)
+  let dst=buffer()
+  buf_append(dst,"yard-backup-v1\n")
+  buf_append(dst,info.generation)
+  buf_push(dst,10)
+  buf_append(dst,info.head)
+  buf_push(dst,10)
+  for i in 0..ordered.len { buf_append(dst,ordered[i]) }
+  Ok(buf_take_bytes(dst))
+}
+
+// Recovery is a new local instance. No historical state is rewritten
+// and no program from the old installation is run on restore.
+pub fn pending(in rows:Vec[Record])->Bytes = {
+  let dst=buffer()
+  buf_push(dst,91)
+  for i in 0..rows.len {
+    let row=rows[i]
+    if row.status=="working" || row.status=="checking" || row.status=="preparing" {
+      if buf_size(dst)>1 { buf_push(dst,44) }
+      buf_append(dst,"{\"attempt\":")
+      quote(dst,row.key)
+      buf_append(dst,",\"status\":")
+      quote(dst,row.status)
+      buf_append(dst,",\"checkpoint\":")
+      optional(dst,row.checkpoint)
+      buf_append(dst,",\"candidate\":")
+      optional(dst,row.candidate)
+      buf_append(dst,",\"action\":")
+      quote(dst,if row.status!="working" then "retry" else if row.checkpoint=="" then "start" else "resume")
+      buf_push(dst,125)
+    }
+  }
+  buf_push(dst,93)
+  buf_take_bytes(dst)
+}

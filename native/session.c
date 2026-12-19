@@ -24,47 +24,24 @@ static void validate_key(const char *key)
             errx(1, "invalid attempt name");
 }
 
-static void sync_dir(int fd)
-{
-    if (fsync(fd) < 0)
-        err(1, "sync runner directory");
-}
-
-static bool dot(const char *name)
-{
-    return !strcmp(name, ".") || !strcmp(name, "..");
-}
-
-static struct dirent *next(DIR *dir)
-{
-    for (;;) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry && errno)
-            err(1, "read directory");
-        if (!entry || !dot(entry->d_name))
-            return entry;
-    }
-}
-
 /* A marker is an empty, private file. Only an empty directory owned by
  * this runner can be claimed. The root lock serializes first use. */
-static void owned(int dir, const char *marker, bool create)
+static void marker_at(int dir, const char *marker, bool create, bool archive)
 {
     struct stat st;
-    if (fstat(dir, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
+    if (fstat(dir, &st) < 0 || !S_ISDIR(st.st_mode) || (!archive && st.st_uid != geteuid()))
         errx(1, "expected a runner-owned directory");
     if (fstatat(dir, marker, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-        if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_size != 0)
+        if (!S_ISREG(st.st_mode) || (!archive && st.st_uid != geteuid()) || st.st_size != 0)
             errx(1, "invalid runner marker %s", marker);
         return;
     }
-    if (!create || errno != ENOENT)
+    if (archive || !create || errno != ENOENT)
         errx(1, "missing runner marker %s", marker);
     DIR *entries = fdopendir(directory(dir, "."));
     if (!entries)
         err(1, "reading runner directory");
-    if (next(entries))
+    if (next_entry(entries))
         errx(1, "refusing to claim a nonempty directory");
     closedir(entries);
     if (fchmod(dir, 0700) < 0)
@@ -73,6 +50,11 @@ static void owned(int dir, const char *marker, bool create)
     if (fd < 0 || fsync(fd) < 0 || close(fd) < 0)
         err(1, "create runner marker");
     sync_dir(dir);
+}
+
+static void owned(int dir, const char *marker, bool create)
+{
+    marker_at(dir, marker, create, false);
 }
 
 static void lock_and_exec(int argc, char **argv)
@@ -192,66 +174,34 @@ static void write_state(void)
     sync_dir(ATTEMPT_FD);
 }
 
-// Only the two runner-owned trees can be removed. Never cross mounts,
-// including bind mounts, or follow a link left behind by a worker.
-static void wipe(int parent, const char *name, bool root)
-{
-    struct stat st;
-    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) < 0) {
-        if (errno == ENOENT)
-            return;
-        err(1, "inspect %s", name);
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        if (root)
-            errx(1, "refusing to clean a non-directory workspace");
-        if (unlinkat(parent, name, 0) < 0)
-            err(1, "remove %s", name);
-        return;
-    }
-    struct open_how how = {
-        .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
-        .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV,
-    };
-    int fd = syscall(SYS_openat2, parent, name, &how, sizeof how);
-    if (fd < 0)
-        err(1, "open %s for cleanup", name);
-    if ((st.st_mode & 0700) != 0700 && fchmod(fd, 0700) < 0)
-        err(1, "make %s writable", name);
-    DIR *entries = fdopendir(fd);
-    if (!entries)
-        err(1, "read %s", name);
-    struct dirent *entry;
-    while ((entry = next(entries)))
-        wipe(fd, entry->d_name, false);
-    closedir(entries);
-    if (unlinkat(parent, name, AT_REMOVEDIR) < 0)
-        err(1, "remove %s", name);
-}
-
 int yard_session(int argc, char **argv)
 {
     if (argc >= 6 && !strcmp(argv[1], "lock"))
         lock_and_exec(argc, argv);
-    /* Read the decision pointer without claiming a new runner, acquiring
-     * a writer lock or walking a workspace. Inspection requires quiet roots. */
-    if (argc == 4 && !strcmp(argv[1], "inspect")) {
-        close(directory(AT_FDCWD, argv[2]));
-        int runs = separate_directory(argv[3], argv[2], false);
-        owned(runs, RUN_MARK, false);
-        int log = directory(runs, ".adoptions");
-        owned(log, JOB_MARK, false);
-        read_state(log);
-        close(log);
-        close(runs);
-        return 0;
-    }
-    if (argc == 4 && !strcmp(argv[1], "read")) {
-        validate_key(argv[3]);
-        int runs = directory(AT_FDCWD, argv[2]);
-        owned(runs, RUN_MARK, false);
-        int dir = directory(runs, argv[3]);
-        owned(dir, JOB_MARK, false);
+    if (argc == 4) {
+        const char *op = argv[1];
+        bool head = !strcmp(op, "inspect") || !strcmp(op, "archive-head") || !strcmp(op, "backup-head");
+        if (!head && strcmp(op, "read") && strcmp(op, "archive-read") && strcmp(op, "backup-read"))
+            errx(1, "invalid record operation");
+        /* Only read-only archive validation may see a different source
+         * UID. Every activated runner has locally owned files. */
+        bool archive = !strncmp(op, "archive-", 8);
+        bool backup = !strncmp(op, "backup-", 7);
+        if (head)
+            close(directory(AT_FDCWD, argv[2]));
+        else
+            validate_key(argv[3]);
+        int runs = head ? separate_directory(argv[3], argv[2], false)
+                        : directory(AT_FDCWD, argv[2]);
+        /* These short probes catch a busy runner. They cannot replace
+         * draining all workers and store writers before taking a backup. */
+        if (backup && flock(runs, LOCK_SH | LOCK_NB) < 0)
+            err(1, "runner is busy");
+        marker_at(runs, RUN_MARK, false, archive);
+        int dir = directory(runs, head ? ".adoptions" : argv[3]);
+        if (backup && flock(dir, LOCK_SH | LOCK_NB) < 0)
+            err(1, "runner record is busy");
+        marker_at(dir, JOB_MARK, false, archive);
         read_state(dir);
         close(dir);
         close(runs);
@@ -266,7 +216,7 @@ int yard_session(int argc, char **argv)
         write_state();
     else if (argc == 3 && !strcmp(argv[1], "wipe") &&
              (!strcmp(argv[2], "work") || !strcmp(argv[2], "check"))) {
-        wipe(ATTEMPT_FD, argv[2], true);
+        remove_private_tree(ATTEMPT_FD, argv[2], true);
         sync_dir(ATTEMPT_FD);
     } else
         errx(1, "invalid runner operation");

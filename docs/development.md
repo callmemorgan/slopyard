@@ -23,7 +23,10 @@ It refuses submodules. If you already have the source in `.yard`, use
 On a stopped runner, `./dev inspect` verifies the source, attempts, checkpoints
 and decisions. A fresh seed includes only the project. Follow the
 [compiler recovery instructions](inspection.md#the-yard-project) to include
-the source of Slop in this store.
+the source of Slop in this store. `./dev backup VAULT` requires this source
+before exporting a generation. See [backing up a runner](recovery.md)
+for verifying the copy, restoring it and using `./dev --runner DIR` to
+continue with trusted local checkers.
 
 Edit `.yard-runs/clarify/work/README.md`. To build locally in that workspace
 without downloading Slop again, run the following from the checkout root.
@@ -57,7 +60,8 @@ Each submitted candidate gets two clean restores. The runner pins the
 checkout's [snapshot checks](../tests/check-snapshots) and
 [agent checks](../tests/check-agents) at assignment. Each group has a separate
 30-second verifier deadline. `make check` also runs the longer
-[loss drill](../tests/inspect_loss.py) outside those deadlines.
+[loss drill](../tests/inspect_loss.py), [backup tests](../tests/backup.py)
+and [interruption tests](../tests/backup_crash.py) outside those deadlines.
 Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.
 They are unsuitable for untrusted submissions.
@@ -77,7 +81,10 @@ different result won, the old attempt stays available. A failing or
 unverified submission exits nonzero and keeps its JSON status and candidate.
 For diagnostics, restore that ID into a new directory and run `make check`
 there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
-to repeat the original checks on the frozen bytes.
+to repeat the original checks on the frozen bytes. Resume, recheck,
+replay and undo bind the saved checker digests to the current project
+programs. Adoption requires results from those exact paths. Imported
+proposals still require the [GitHub trust step](github.md).
 
 If verification stops partway through, `./dev retry NAME` or a matching
 `./dev finish` starts the entire suite again on the frozen candidate.

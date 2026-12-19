@@ -1,6 +1,7 @@
 /* Shared Linux directory operations for writers and local runner state. */
 #ifndef YARD_DIRS_H
 #define YARD_DIRS_H
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -85,4 +86,65 @@ static inline int separate_directory(const char *path, const char *other, bool c
     check_location(other, path, false);
     return fd;
 }
+
+static inline void sync_dir(int fd)
+{
+    if (fsync(fd) < 0)
+        err(1, "sync directory");
+}
+
+static inline bool dot(const char *name)
+{
+    return !strcmp(name, ".") || !strcmp(name, "..");
+}
+
+static inline struct dirent *next_entry(DIR *dir)
+{
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry && errno)
+            err(1, "read directory");
+        if (!entry || !dot(entry->d_name))
+            return entry;
+    }
+}
+
+/* Used only for disposable runner trees and unpublished duplicate stages.
+ * Never cross mounts (including bind mounts) or follow links. */
+static inline void remove_private_tree(int parent, const char *name, bool root)
+{
+    struct stat st;
+    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+        if (errno == ENOENT)
+            return;
+        err(1, "inspect %s", name);
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (root)
+            errx(1, "refusing to clean a non-directory tree");
+        if (unlinkat(parent, name, 0) < 0)
+            err(1, "remove %s", name);
+        return;
+    }
+    struct open_how how = {
+        .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+        .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV,
+    };
+    int fd = syscall(SYS_openat2, parent, name, &how, sizeof how);
+    if (fd < 0)
+        err(1, "open %s for cleanup", name);
+    if ((st.st_mode & 0700) != 0700 && fchmod(fd, 0700) < 0)
+        err(1, "make %s writable", name);
+    DIR *entries = fdopendir(fd);
+    if (!entries)
+        err(1, "read %s", name);
+    struct dirent *entry;
+    while ((entry = next_entry(entries)))
+        remove_private_tree(fd, entry->d_name, false);
+    closedir(entries);
+    if (unlinkat(parent, name, AT_REMOVEDIR) < 0)
+        err(1, "remove %s", name);
+}
+
 #endif

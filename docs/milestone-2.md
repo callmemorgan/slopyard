@@ -56,12 +56,12 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 | --- | --- | --- |
 | `start` | `JOB BASE [--allow PATH]... [--check PROGRAM]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. |
 | `checkpoint` | `[--note TEXT]` | Capture the whole quiet workspace in the recovery store and remember the last completed checkpoint. |
-| `resume` | `FROM_ATTEMPT` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
+| `resume` | `FROM_ATTEMPT [--rebind PROGRAM]...` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
 | `finish` | one JSON answer on stdin, or the arguments below | Record an answer, reconstruct any candidate and run its checks. |
 | `status` | none | Read the latest complete attempt record without waiting for an in-progress check. This looks up historical evidence in RUNS. It does not reverify the store. |
 | `retry` | none | Retry preparation or run the entire suite again on the frozen candidate. Return an existing working or terminal record unchanged. |
 | `abandon` | none | End a stranded preparation as interrupted, or record outstanding checks as interrupted. Preserve any frozen candidate. |
-| `recheck` | `FROM_ATTEMPT [--check PROGRAM]...` | Verify a completed candidate in a **new** attempt. Reuse the previous pins, or explicitly supply a new complete set of checks. |
+| `recheck` | `FROM_ATTEMPT [--rebind PROGRAM]...` or `FROM_ATTEMPT --check PROGRAM ...` | Verify a completed candidate in a **new** attempt. Reuse the previous pins, or explicitly supply a new complete set of checks. |
 | `clean` | `[--discard]` | Remove a terminal attempt's work and check directories. An interrupted attempt with no checkpoint requires `--discard`. |
 
 Use a unique attempt key within RUNS. It has 1–128 ASCII characters, starts with a letter or digit and can also contain `.`, `_` and `-`. A job name follows the same rules and also permits slash after the first character. Many attempts can serve one job. Starting or resuming over an issued attempt fails. A new attempt never takes over the original directory or changes the original outcome.
@@ -117,6 +117,11 @@ An executable missing at assignment prevents a start. A changed, missing or unla
 The [Slop exercise](../tests/slop-attempts.sh) checks two edits to the overlap counter. Both pass Slop Focus. Only one reports two occurrences of `ana` in `banana`. Other languages use the same executable interface. Neither the compiler nor a successful check promotes a candidate into shared state.
 
 ## Recovery rules
+
+When checkers move, [supply their new paths](recovery.md) in the saved
+order. Repeating an interrupted resume must request the same plan,
+including the paths it bound. The recorded origin remains fixed even
+if the earlier worker has since taken another checkpoint.
 
 - Use `status` after a lost reply. The runner serializes mutations of a single attempt. Concurrent status queries can observe either complete record around a state change.
 - Repeating the same finish on a terminal attempt returns the recorded result, including after cleanup. Path order is immaterial. Changing the kind, note, output set or deletion set is a conflict. Edits after submission cannot change the candidate. Use a new attempt for a different answer.

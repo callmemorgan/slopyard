@@ -23,9 +23,9 @@ pub fn run()->Result[Bytes,Bytes] = {
     return Err("expected STORE RUNS ATTEMPT and an alphanumeric attempt name")
   }
   let op=arg(0)
-  if (derived(op) && argc()!=7) || (op=="propose" && (argc()<10 || argc()%2!=0)) ||
+  if (derived(op) && (argc()<7 || argc()%2!=1)) || (op=="propose" && (argc()<10 || argc()%2!=0)) ||
      (op=="start" && (argc()<6 || argc()%2!=0)) ||
-     (op=="resume" && argc()!=5) || (op=="recheck" && (argc()<5 || argc()%2!=1)) ||
+     ((op=="resume" || op=="recheck") && (argc()<5 || argc()%2!=1)) ||
      (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
      (op=="checkpoint" && argc()!=4 && argc()!=6) ||
      ((op=="status" || op=="retry" || op=="abandon") && argc()!=4) { return Err("invalid attempt arguments") }
@@ -33,6 +33,11 @@ pub fn run()->Result[Bytes,Bytes] = {
     // A complete old or new record is readable even while a check is running.
     let record=invoke("yard-run","read",arg(2),arg(3),"","")?
     return Ok(render(load(record,arg(3))?))
+  }
+  // An ineligible parent or binding must not reserve an ambiguous name
+  // in a recovered runner. Confirm both again under the attempt lock.
+  if derived(op) || op=="resume" || op=="recheck" {
+    let request=inherit(arg(2),op,3)?
   }
   let mut args=Vec[Bytes]()
   args.push(helper("yard-run")?)
@@ -62,6 +67,50 @@ fn pin(checks:WordMap,pins:Strings,value:Bytes)->Result[Unit,Bytes] = {
   Ok()
 }
 
+type Programs = {paths:WordMap,pins:Strings}
+type Parent = {source:State,suite:Programs}
+
+fn inherit(runs op:Bytes,key_at:usize)->Result[Parent,Bytes] = {
+  let previous=arg(key_at+1)
+  if !valid_alias(previous) || previous==arg(key_at) { return Err("expected a different prior attempt") }
+  let source=load(invoke("yard-run","read",runs,previous,"","")?,previous)?
+  let first=if derived(op) then key_at+4 else key_at+2
+  if derived(op) then {
+    if !valid_operation(arg(key_at+2)) || !valid_id(arg(key_at+3)) { return Err("invalid job or base ID") }
+    if source.status!="passed" { return Err("expected a passed attempt") }
+  } else if op=="resume" then {
+    if source.checkpoint=="" || source.status=="preparing" { return Err("no completed checkpoint") }
+  } else if !terminal(source) || source.candidate=="" { return Err("expected a completed candidate") }
+  let suite=bind(source.plan,first,op=="recheck")?
+  if op=="recheck" && map_len(suite.paths)==0 { return Err("recheck requires a verifier") }
+  Ok(Parent(source,suite))
+}
+
+// Relocation changes only locators. A recheck with --check is the one
+// operation that can deliberately select a different suite.
+fn bind(p:Plan,first:usize,recheck:Bool)->Result[Programs,Bytes] = {
+  if argc()==first { return Ok(Programs(p.checks,p.pins)) }
+  let flag=arg(first)
+  let replace=recheck && flag=="--check"
+  if !replace && flag!="--rebind" { return Err("expected --rebind PROGRAM") }
+  if !replace && (argc()-first)/2!=map_len(p.checks) {
+    return Err("expected one local program per saved checker")
+  }
+  let paths=word_map()
+  let pins=strings()
+  let mut i=first
+  while i<argc() decreases argc()-i {
+    if arg(i)!=flag { return Err("cannot mix checker options") }
+    let slot=map_len(paths)
+    pin(paths,pins,arg(i+1))?
+    if !replace && text_get(pins,slot)!=text_get(p.pins,slot) {
+      return Err("local checker does not match saved pin in order")
+    }
+    i=i+2
+  }
+  Ok(Programs(paths,pins))
+}
+
 fn plan(key:Bytes)->Result[Plan,Bytes] = {
   let job=arg(5)
   let base=arg(6)
@@ -88,12 +137,10 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
 
 fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
   if op=="start" { return Ok(working(plan(key)?,"","")) }
-  let previous=arg(5)
-  if !valid_alias(previous) || key==previous { return Err("expected a different prior attempt") }
-  let source=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
-  if source.checkpoint=="" || source.status=="preparing" { return Err("no completed checkpoint") }
+  let parent=inherit(loc.runs,op,4)?
+  let source=parent.source
   let p=source.plan
-  let next=Plan(key,p.job,p.base,previous,source.checkpoint,"",p.fixed,p.allowed,p.checks,p.pins)
+  let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,parent.suite.paths,parent.suite.pins)
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -213,43 +260,28 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
 // A new check is a new observation. It cannot revise the original result
 // or draw any more bytes from the issuing workspace.
 fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
-  let previous=arg(5)
-  if !valid_alias(previous) || key==previous { return Err("expected a different prior attempt") }
-  let prior=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
-  if !terminal(prior) || prior.candidate=="" { return Err("expected a completed candidate") }
+  let parent=inherit(loc.runs,"recheck",4)?
+  let prior=parent.source
   verify(loc.store,prior.candidate)?
   let p=prior.plan
-  let programs=if argc()==6 then p.checks else word_map()
-  let pins=if argc()==6 then p.pins else strings()
-  let mut i=6
-  while i<argc() decreases argc()-i {
-    if arg(i)!="--check" { return Err("expected --check PROGRAM") }
-    pin(programs,pins,arg(i+1))?
-    i=i+2
-  }
-  if map_len(programs)==0 { return Err("recheck requires a verifier") }
-  let next=Plan(key,p.job,p.base,previous,"","",p.fixed,p.allowed,programs,pins)
+  let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,parent.suite.paths,parent.suite.pins)
   checks(loc,next,"","",prior.answer,prior.candidate)
 }
 
 // Build a new attempt entirely from stored bytes. Reuse the source's
 // checker pins and grant, but carry over none of its verdicts.
 fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
-  let previous=arg(5)
   let job=arg(6)
   let base=arg(7)
-  if !valid_alias(previous) || key==previous || !valid_operation(job) || !valid_id(base) {
-    return Err("expected a prior attempt, job and base snapshot")
-  }
-  let prior=load(invoke("yard-run","read",loc.runs,previous,"","")?,previous)?
-  if prior.status!="passed" { return Err("expected a passed attempt") }
+  let parent=inherit(loc.runs,op,4)?
+  let prior=parent.source
   let p=prior.plan
   let mut names=paths(prior.answer.outputs)
   for i in 0..map_len(prior.answer.deletions) { names.push(map_key(prior.answer.deletions,i)) }
   let original=if op=="undo" then prior.candidate else p.base
   let replacement=if op=="undo" then p.base else prior.candidate
   let change=transfer(loc.store,original,replacement,base,names)?
-  let next=Plan(key,job,base,previous,"",op,false,p.allowed,p.checks,p.pins)
+  let next=Plan(key,job,base,p.key,"",op,false,p.allowed,parent.suite.paths,parent.suite.pins)
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
   checks(loc,next,"","",a,change.id)
@@ -323,8 +355,16 @@ fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
     if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
     if op=="start" {
       if !same_plan(prior.plan,plan(key)?) { return Err("different start for existing attempt") }
-    } else if prior.plan.parent=="" || prior.plan.parent!=arg(5) {
-      return Err("different resume for existing attempt")
+    } else {
+      // Check the original request, but keep the exact recorded origin.
+      // The parent may have taken another checkpoint since preparation.
+      let p=prior.plan
+      if p.parent=="" || p.parent!=arg(5) { return Err("different resume for existing attempt") }
+      let parent=inherit(loc.runs,op,4)?
+      let base=parent.source.plan
+      let suite=parent.suite
+      let next=Plan(key,base.job,base.base,p.parent,p.origin,"",base.fixed,base.allowed,suite.paths,suite.pins)
+      if !same_plan(p,next) { return Err("different resume for existing attempt") }
     }
     return materialize(loc,prior,true)
   }
