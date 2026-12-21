@@ -165,3 +165,6 @@ empty markers and one attempt directory per key. It writes the selected
 decision ID followed by LF to `runs/.adoptions/state`, copies the exact
 record bytes to `runs/KEY/state` and checks the restored graph before
 installation. A reader needs no earlier generation.
+
+The [pack format](pack.md#pack-format-v1) is a transfer between two such
+indexes. It introduces no new stored snapshot or vault representation.

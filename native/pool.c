@@ -361,6 +361,61 @@ static void marker(int dir, const char *name)
     seal(new_file(dir, name, 0600));
 }
 
+static void check(int vault, int gen, const char *expected, int out);
+
+/* The base is an existing incremental generation. Only fixed area tags
+ * and object IDs select paths. Each call leaves reusable complete objects
+ * or a private index for the normal graph verification and publication. */
+static void unpack(const char *path, const char *target, const char *member)
+{
+    if (!hex(target, 64))
+        errx(1, "invalid pack destination");
+    int vault = directory(AT_FDCWD, path);
+    if (TEMP_FAILURE_RETRY(flock(vault, LOCK_EX)))
+        err(1, "lock incremental vault");
+    struct storage dest = pooled(vault, false);
+    bool existing = exists(vault, target);
+    if (member) {
+        const char *area = strchr(tags, *member);
+        if (!*member || !area || !hex(member+1, 64))
+            errx(1, "invalid scoped pack member");
+        yard_pack_member(dest.dir[area-tags], member+1, existing);
+        puts("ok");
+    } else if (existing) {
+        /* Consume the supplied index and compare it with the published one. */
+        int gen = directory(vault, target);
+        check(vault, gen, target, -1);
+        close(gen);
+        puts("existing");
+    } else {
+        char token[33], raw[HEADER], id[65], head[65];
+        header(raw, id, head);
+        if (strcmp(target, id))
+            errx(1, "pack index names another generation");
+        int stage = yard_stage(vault, false, token);
+        FILE *out = new_file(stage, "index", 0400);
+        if (fwrite(raw, 1, HEADER, out) != HEADER)
+            err(1, "write pack index");
+        char line[512];
+        while (fgets(line, sizeof line, stdin)) {
+            size_t n = strlen(line);
+            if (!n || line[n-1] != '\n' || fwrite(line, 1, n, out) != n)
+                errx(1, "truncated pack index");
+            line[n-1] = 0;
+            struct entry e = parse(line);
+            yard_member(dest.dir[e.area], e.id, -1, NULL, e.size, e.id);
+        }
+        if (ferror(stdin))
+            err(1, "read pack index");
+        seal(out);
+        sync_dir(stage);
+        close(stage);
+        puts(token);
+    }
+    finish(&dest, false);
+    close(vault);
+}
+
 /* Reconstruct the conventional runner layout in an unpublished directory.
  * Restore never links live files into the pool. */
 static void restore_entry(struct entry e, int out, int from)
@@ -456,7 +511,9 @@ int yard_pool(int argc, char **argv)
 {
     umask(0077);
     const char *op = argv[1];
-    if (argc == 5 && (!strcmp(op, "pool-stage") || !strcmp(op, "pool-plan") ||
+    if ((argc == 5 && !strcmp(op, "pool-put")) || (argc == 4 && !strcmp(op, "pool-index"))) {
+        unpack(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    } else if (argc == 5 && (!strcmp(op, "pool-stage") || !strcmp(op, "pool-plan") ||
                       !strcmp(op, "pool-send") || !strcmp(op, "pool-preview"))) {
         transfer(argv, !strcmp(op, "pool-send") || !strcmp(op, "pool-preview"),
                  !strcmp(op, "pool-plan") || !strcmp(op, "pool-preview"));

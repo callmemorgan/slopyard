@@ -18,5 +18,6 @@ int yard_stage(int parent, bool restore, char token[33]);
 bool yard_publish(int parent, const char *name, const char *leaf, bool restore);
 bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_t size,
                   bool plan, bool existing);
+void yard_pack_member(int dir, const char *id, bool existing);
 
 #endif

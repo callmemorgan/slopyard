@@ -1,0 +1,125 @@
+// Transfer-only encoding. Work with whole equal lines of two verified
+// indexes or manifests. The decoder knows nothing about paths or stores.
+use catalog.{decimal}
+
+fn count(dst:Buffer,n:usize)->Unit = {
+  buf_push(dst,32)
+  buf_append(dst,number_text(n))
+}
+
+fn run(dst:Buffer,data:Bytes,offset:usize,copy:Bool)->Unit = {
+  if data.len==0 { return () }
+  if copy then {
+    buf_push(dst,61)
+    count(dst,offset)
+  } else buf_push(dst,43)
+  count(dst,data.len)
+  buf_push(dst,10)
+  if !copy { buf_append(dst,data) }
+}
+
+// Both inputs are already in canonical order. Monotone ranges let the
+// decoder bound expansion by the base size plus the literal bytes.
+fn encode(base data:Bytes)->Bytes = {
+  let rows=word_map()
+  let mut pos=0
+  while pos<base.len decreases base.len-pos {
+    let end=find_byte(base,pos,10)
+    if end==base.len { return "" }
+    map_put(rows,base[pos..end],pos)
+    pos=end+1
+  }
+  let dst=buffer()
+  let mut start=0
+  let mut from=0
+  let mut cursor=0
+  let mut copy=false
+  pos=0
+  while pos<data.len decreases data.len-pos {
+    let end=find_byte(data,pos,10)
+    if end==data.len { return "" }
+    let line=data[pos..end]
+    let found=map_has(rows,line)
+    let offset=if found then map_get(rows,line) else 0
+    let same=found && offset>=cursor
+    if same!=copy || (same && offset!=cursor) {
+      run(dst,data[start..pos],from,copy)
+      start=pos
+      from=offset
+      copy=same
+    }
+    if same { cursor=offset+(end-pos)+1 }
+    pos=end+1
+  }
+  run(dst,data[start..pos],from,copy)
+  buf_take_bytes(dst)
+}
+
+// A literal frame is always valid, including for a zero-byte blob.
+// Use a delta only when its complete frame costs fewer bytes.
+pub fn frame(dst:Buffer,base data:Bytes)->Bool = {
+  let patch=if base=="" then "" else encode(base,data)
+  let smaller=patch!="" && patch.len+1+number_text(patch.len).len<data.len
+  buf_push(dst,if smaller then 100 else 102)
+  count(dst,data.len)
+  if smaller { count(dst,patch.len) }
+  buf_push(dst,10)
+  buf_append(dst,if smaller then patch else data)
+  smaller
+}
+
+fn expand(base patch:Bytes,size:usize)->Result[Bytes,Bytes] = {
+  let dst=buffer()
+  let mut pos=0
+  let mut cursor=0
+  while pos<patch.len decreases patch.len-pos {
+    let end=find_byte(patch,pos,10)
+    if end==patch.len || end-pos<3 || patch[pos+1]!=32 { return Err("invalid range header") }
+    let copy=patch[pos]==61
+    let mut start=pos+2
+    let mut offset=0
+    if copy then {
+      let sep=find_byte(patch,start,32)
+      if sep>=end { return Err("missing range length") }
+      offset=decimal(patch[start..sep])?
+      if offset<cursor || offset>base.len { return Err("invalid base offset") }
+      start=sep+1
+    } else if patch[pos]!=43 { return Err("unknown range operation") }
+    let length=decimal(patch[start..end])?
+    if length==0 || length>size-buf_size(dst) { return Err("invalid expanded length") }
+    pos=end+1
+    if copy then {
+      if length>base.len-offset { return Err("range outside base") }
+      cursor=offset+length
+      buf_append(dst,base[offset..cursor])
+    } else {
+      if length>patch.len-pos { return Err("truncated literal range") }
+      buf_append(dst,patch[pos..pos+length])
+      pos=pos+length
+    }
+  }
+  if buf_size(dst)!=size { return Err("incomplete expanded frame") }
+  Ok(buf_take_bytes(dst))
+}
+
+pub type Frame = {bytes:Bytes,next:usize,delta:Bool}
+
+pub fn decode_frame(data:Bytes,pos limit:usize,base:Bytes)->Result[Frame,Bytes] = {
+  if pos>=data.len { return Err("missing pack frame") }
+  let end=find_byte(data,pos,10)
+  if end==data.len || end-pos<3 || data[pos+1]!=32 { return Err("invalid pack frame") }
+  let start=end+1
+  if data[pos]==102 {
+    let size=decimal(data[pos+2..end])?
+    if size>limit || size>data.len-start { return Err("oversize or truncated literal frame") }
+    return Ok(Frame(data[start..start+size],start+size,false))
+  }
+  if data[pos]!=100 || base=="" { return Err("unexpected delta frame") }
+  let space=find_byte(data,pos+2,32)
+  if space>=end { return Err("missing delta length") }
+  let size=decimal(data[pos+2..space])?
+  let length=decimal(data[space+1..end])?
+  if size>limit || length==0 || length>=size || length>data.len-start { return Err("invalid delta size") }
+  let result=expand(base,data[start..start+length],size)?
+  Ok(Frame(result,start+length,true))
+}

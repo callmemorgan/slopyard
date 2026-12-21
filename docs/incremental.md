@@ -39,6 +39,10 @@ Both accept `--expect GENERATION` and `--dry-run`.
 
 ## Move an existing generation
 
+For small updates between machines that already share an incremental
+generation, [send one compact pack](pack.md) instead of making both
+vaults available to the same transfer process.
+
 ```sh
 ./yard transfer "$original" "$generation" "$vault" --dry-run
 ./yard transfer "$original" "$generation" "$vault"
@@ -83,6 +87,8 @@ and filesystem overhead. An empty blob counts as one object.
 The unit of reuse is an entire object. A one-line edit can create a new
 source blob, a full snapshot manifest, an attempt record and a decision.
 On a large tree the manifest alone may account for most of the new bytes.
+[Packs](pack.md#what-moves) reuse unchanged ranges of the manifest and index
+in transit while preserving the ordinary on-disk format.
 
 ## Retry and recover
 

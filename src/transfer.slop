@@ -71,6 +71,31 @@ fn verify_copy(vault name:Bytes,g:Scan,required:WordMap)->Result[Unit,Bytes] = {
   Ok()
 }
 
+fn publish(vault token:Bytes,g:Scan,required:WordMap)->Result[Bytes,Bytes] = {
+  let result=invoke("yard-io","pool-publish",vault,g.generation,token,g.index)?
+  if result=="ok\n" { return Ok("created") }
+  if result!="existing\n" { return Err("cannot publish transfer") }
+  verify_copy(vault,g.generation,g,required)?
+  Ok("existing")
+}
+
+// A delivered pack has no trusted source tree to compare with. Derive
+// the exact canonical index and generation again from the receiver.
+pub fn install_index(vault id index:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
+  let result=invoke("yard-io","pool-index",vault,id,"",index)?
+  let existing=result=="existing\n"
+  if !existing && (result.len!=33 || result[32]!=10) { return Err("invalid pack stage") }
+  let token=if existing then "" else result[0..32]
+  let name=if existing then id else join_bytes(".yard-backup-",token)
+  if invoke("yard-io","pool-open",vault,name,"","")?!="incremental\n" {
+    return Err("expected an incremental vault")
+  }
+  let g=pooled(vault,name,id,required)?
+  if g.index!=index { return Err("pack differs from verified index") }
+  if existing { return Ok("existing") }
+  publish(vault,token,g,required)
+}
+
 // Both an immutable generation and a drained runner can supply the
 // objects. The latter requires a second observation before publication.
 pub fn receive(g:Scan,source runs vault:Bytes,required:WordMap,plan:Bool)->Result[Status,Bytes] = {
@@ -94,9 +119,5 @@ pub fn receive(g:Scan,source runs vault:Bytes,required:WordMap,plan:Bool)->Resul
     let current=scan(source,runs,required,g.generation,Incremental)?
     if current.index!=g.index { return Err("source changed during transfer") }
   }
-  let result=invoke("yard-io","pool-publish",vault,g.generation,p.token,g.index)?
-  if result=="ok\n" { return Ok(Status("created",extra)) }
-  if result!="existing\n" { return Err("cannot publish transfer") }
-  verify_copy(vault,g.generation,g,required)?
-  Ok(Status("existing",extra))
+  Ok(Status(publish(vault,p.token,g,required)?,extra))
 }

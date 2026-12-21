@@ -110,6 +110,7 @@ check-backup: all check-incremental
 
 check-incremental: all
 	$(PYTHON) tests/incremental.py
+	$(PYTHON) tests/pack.py
 	$(PYTHON) tests/backup_crash.py
 
 # Exercise the same Slop capture code with two implementations of store.

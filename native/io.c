@@ -193,6 +193,39 @@ bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_
     return have;
 }
 
+/* A receiver installs the expanded bytes through the regular immutable
+ * object path. A repeated delivery must never repair a published copy. */
+void yard_pack_member(int dir, const char *id, bool existing)
+{
+    char actual[65];
+    if (existing) {
+        digest(STDIN_FILENO, NULL, -1, actual);
+        if (strcmp(actual, id) || !present(dir, id))
+            errx(1, "invalid repeated pack member");
+        return;
+    }
+    install(dir, STDIN_FILENO, NULL, NULL, -1, id, actual);
+    sync_dir(dir);
+}
+
+static void write_pack(const char *vault, const char *dest, const char *expected)
+{
+    const char *leaf;
+    int parent = yard_destination(dest, vault, &leaf);
+    int fd = openat(parent, ".", O_RDWR | O_TMPFILE, 0600);
+    if (fd < 0)
+        err(1, "create pack");
+    char id[65];
+    digest(STDIN_FILENO, NULL, fd, id);
+    if (strcmp(id, expected))
+        errx(1, "pack changed before publication");
+    if (fchmod(fd, 0400) || fsync(fd) || publish(fd, parent, leaf) || close(fd))
+        err(1, "publish pack");
+    sync_dir(parent);
+    close(parent);
+    puts("ok");
+}
+
 /* Lexical checks for a whole batch run before any object is written. A
  * pin is "-" or the SHA-256 of the one classified name a batch may read. */
 static void check_batch_path(const char *path, const char *pin)
@@ -299,6 +332,16 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "pack-check")) {
+        const char *leaf;
+        close(yard_destination(argv[3], argv[2], &leaf));
+        puts("ok");
+        return fflush(stdout) ? 1 : 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "pack-write")) {
+        write_pack(argv[2], argv[3], argv[4]);
+        return fflush(stdout) ? 1 : 0;
+    }
     if (argc >= 2 && !strncmp(argv[1], "private-", 8))
         return yard_private(argc, argv);
     if (argc >= 2 && !strncmp(argv[1], "pool-", 5))

@@ -126,6 +126,12 @@ yard_id=$(handoff yard "$pristine_yard")
 
 runs=$tmp/attempts
 "$project/yard" seed "$store" "$runs" "$yard_id" > /dev/null
+sender=$tmp/sender
+pool=$tmp/incremental
+seeded=$("$project/yard" backup "$store" "$runs" "$sender" --incremental --require "$slop_id")
+[[ $seeded =~ \"generation\":\"([0-9a-f]{64})\" ]] || fail "missing seed receipt"
+initial=${BASH_REMATCH[1]}
+"$project/yard" transfer "$sender" "$initial" "$pool" > /dev/null
 "$project/yard" start "$store" "$runs" original bootstrap "$yard_id" \
     --fixed answer.txt --check "$tmp/check-result" --input "expected=$tmp/expected-result" > /dev/null
 printf 'checkpoint' > "$runs/original/work/answer.txt"
@@ -140,12 +146,15 @@ vault=$tmp/vault
 saved=$("$project/yard" backup "$store" "$runs" "$vault" --require "$slop_id" --require "$yard_id")
 [[ $saved =~ \"generation\":\"([0-9a-f]{64})\" ]] || fail "missing generation receipt"
 generation=${BASH_REMATCH[1]}
-pool=$tmp/incremental
-"$project/yard" transfer "$vault" "$generation" "$pool" --require "$slop_id" > /dev/null
+"$project/yard" transfer "$vault" "$generation" "$sender" --require "$slop_id" > /dev/null
+"$project/yard" pack "$sender" "$initial" "$generation" "$tmp/delivery" --require "$yard_id" > /dev/null
+rm -rf -- "$sender" "$vault"
+"$project/yard" unpack "$tmp/delivery" "$generation" "$pool" --require "$slop_id" > /dev/null
+rm -rf -- "$pool/$initial" "$tmp/delivery"
+printf 'Packed transfer without the sender passed.\n'
 repeat=$("$project/yard" backup "$store" "$runs" "$pool" --incremental --expect "$generation")
 [[ $repeat == *'"copied_bytes":0,'* ]] || fail "repeated transfer copied payload"
 rm -rf -- "$store" "$runs"
-rm -rf -- "$vault"
 vault=$pool
 mv "$tmp/check-result" "$tmp/relocated check"
 mv "$tmp/expected-result" "$tmp/relocated rules"

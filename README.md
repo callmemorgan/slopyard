@@ -10,7 +10,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 - [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Save a [personal profile](docs/private.md#remember-the-selection-outside-the-project) once, then run `./dev private PROFILE save`. Transfer the history without a key and combine a chosen version with trusted source at restore time.
 - [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
-- [Incremental backups](docs/incremental.md) copy missing objects into a private vault. Retry a transfer after interruption, restore any generation independently and model which objects a set of generations would retain.
+- [Incremental backups](docs/incremental.md) copy missing objects into a private vault. [Packs](docs/pack.md) move a small change between offline vaults with a shared base. Each installed generation restores independently.
 - [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
 - [Offline recovery](docs/recovery.md) exports a stopped runner and its store as a verified generation. Restore both together on a fresh machine and give a new attempt trusted checker paths with `--rebind`. The project helper also saves and restores the compiler source pinned by the adopted project.
 - [Recovery inspection](docs/inspection.md) checks the full history of a stopped runner and its source store. `yard inspect` identifies the generation and verifies the referenced bytes. `./dev inspect` also checks whether the store contains the compiler source pinned by the adopted Yard tree.
@@ -101,6 +101,8 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]` | A verified [recovery inventory](docs/inspection.md) for a stopped runner. Exit 2 includes a report explaining incomplete coverage. |
 | `yard backup STORE RUNS VAULT [--incremental [--dry-run]] [--require SNAPSHOT]... [--expect GENERATION]` | A verified generation receipt or a read-only incremental plan |
 | `yard transfer SOURCE_VAULT GENERATION VAULT [--dry-run] [--require SNAPSHOT]...` | Payload copied and reused, or a plan to copy a full or incremental generation |
+| `yard pack VAULT BASE TARGET FILE [--dry-run] [--require SNAPSHOT]...` | A [compact transfer](docs/pack.md) receipt with the exact delivery size |
+| `yard unpack FILE TARGET VAULT [--require SNAPSHOT]...` | A receipt after verifying the base, reconstructing the target and publishing its full index |
 | `yard retention VAULT [--keep GENERATION]...` | Read-only reachability and byte counts for an incremental vault |
 | `yard verify-backup VAULT GENERATION [--require SNAPSHOT]...` | A receipt after checking the exact archive layout, history and bytes |
 | `yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...` | A new local runner and its recovery receipt |
@@ -176,7 +178,7 @@ unchanged inputs the second command reports `"copied_bytes":0`.
 make bootstrap
 ```
 
-This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It transfers a full backup to an incremental vault, confirms zero payload bytes on retry and removes the original test runner, store and full backup. The independent reader restores both projects directly from the pool. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier.
+This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It transfers a full backup into an incremental vault, packs the checkpoint update for a second vault and removes the sender. The receiver installs the pack, removes the base index and confirms zero payload bytes on retry. With the original runner and store gone, the independent reader restores both projects directly from the pool. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier and rules file.
 
 The [compiler source snapshot ID](slop.snapshot) identifies the files and directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 

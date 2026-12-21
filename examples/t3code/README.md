@@ -92,7 +92,9 @@ For repeated captures of a large tree use a private [incremental
 vault](../../docs/incremental.md). Start from a stopped runner with
 `project_dev backup VAULT --incremental --dry-run`. Remove `--dry-run`
 to copy the missing objects. Unchanged files are reused. A one-file
-edit can still require a full new snapshot manifest.
+edit can still require a full new snapshot manifest. For a second
+machine with the previous generation, [pack the update](../../docs/pack.md)
+to send only the changed ranges of that manifest and the index.
 
 ## Optional GitHub publication
 
