@@ -1,0 +1,207 @@
+"""A whole project using only the built Yard bundle and the optional local helper."""
+
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = b"EXAMPLE=\n"
+PIN = hashlib.sha256(TEMPLATE).hexdigest()
+
+
+class LocalProject(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = Path(t.name)
+        self.tools = self.tmp / "trusted tools"
+        self.tools.mkdir()
+        # Deliberately omit the Git adapter, metadata, and every tool on PATH.
+        for name in ("dev", "yard_project.py", "yard", "yard-io", "yard-recover", "yard-run"):
+            shutil.copy2(ROOT / name, self.tools / name)
+        self.source, self.site = self.tmp / "source tree", self.tmp / "private history"
+        self.source.mkdir()
+        (self.source / "empty").mkdir()
+        (self.source / "links").mkdir()
+        (self.source / "links/up").symlink_to("../value")
+        (self.source / "value").write_text("old\n")
+        (self.source / ".env.example").write_bytes(TEMPLATE)
+        self.policy = self.tmp / "rules"
+        self.policy.write_text("desired\n")
+        self.check = self.tools / "check"
+        self.check.write_text(
+            "#!/bin/sh\nset -eu\n"
+            "test -d empty\ntest ! -e scratch\n"
+            'read -r expected < "$YARD_INPUT_goal"\nread -r value < links/up\n'
+            'printf "%s\\n" "$value" >> "$WITNESS"\ntest "$value" = "$expected"\n')
+        self.check.chmod(0o700)
+        self.witness = self.tmp / "executions"
+        self.runs = self.site / "runner/runs"
+        self.flags = ("--source", self.source.name, "--check", self.check,
+                      "--input", "goal=rules", "--template", ".env.example", PIN)
+
+    def cli(self, *args, fail=False, native=False):
+        command = [self.tools / "yard"] if native else [sys.executable, "-B", self.tools / "dev"]
+        result = subprocess.run([*command, *args], cwd=self.tmp, capture_output=True, timeout=30,
+                                env={"PATH": "", "WITNESS": str(self.witness)})
+        if fail:
+            self.assertGreater(result.returncode, 0, result)
+            self.assertNotIn(b"Traceback", result.stderr)
+            return result
+        self.assertEqual((result.returncode, result.stderr), (0, b""), result)
+        return json.loads(result.stdout)
+
+    def dev(self, *args, project=None, fail=False):
+        return self.cli("--project", project or self.site.name, *args, fail=fail)
+
+    def create(self):
+        return self.cli("create", self.site.name, *self.flags)
+
+    def change(self, name, value="desired"):
+        state = self.dev("start", name, "value")
+        work = self.runs / state["workspace"]
+        (work / "value").write_text(value + "\n")
+        (work / "scratch").write_text("scratch")
+        self.dev("checkpoint", name)
+        return self.dev("finish", name, fail=value != "desired")
+
+    def test_from_folder_to_restored_decision(self):
+        seed = self.create()
+        self.assertEqual(self.site.stat().st_mode & 0o777, 0o700)
+        profile = self.site / "project.json"
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(Path(seed["profile"]), profile)
+        self.assertEqual(self.dev("current", project=profile)["id"], seed["id"])
+        self.assertFalse(self.witness.exists())
+        self.source.rename(self.tmp / "unavailable")
+        self.assertEqual(self.dev("seed")["snapshot"], seed["snapshot"])
+        self.dev("review", "missing", fail=True)
+        edit = self.change("edit")
+        self.assertEqual(self.witness.read_text(), "desired\n")
+        self.assertEqual(self.dev("current")["snapshot"], seed["snapshot"])
+        self.dev("clean", "edit")
+        preview = self.dev("review", "edit", "--restore", "preview")
+        self.assertIsNone(preview["offer"])
+        self.assertEqual(preview["status"], "passed")
+        self.assertEqual(preview["changes"][0]["path"], "value")
+        self.assertEqual(preview["candidate"], edit["candidate"])
+        self.assertEqual([bytes.fromhex(row["path_hex"]) for row in preview["changes"]], [b"value"])
+        self.assertFalse((self.tmp / "preview/scratch").exists())
+        (self.tmp / "preview/value").write_text("modified after review\n")
+        self.dev("check", "bypass", "edit", "--trust", preview["candidate"], fail=True)
+        selected = self.dev("adopt", "edit")
+        self.dev("seed", fail=True)
+        self.assertEqual(self.dev("restore", "out")["id"], selected["id"])
+        self.assertEqual((self.tmp / "out/links/up").read_text(), "desired\n")
+        self.assertEqual((self.tmp / "out/.env.example").read_bytes(), TEMPLATE)
+        self.assertTrue((self.tmp / "out/empty").is_dir())
+        self.assertEqual((self.tmp / "unavailable/value").read_text(), "old\n")
+        self.check.unlink()
+        self.policy.unlink()
+        self.dev("restore", "out", "--decision", seed["id"], fail=True)
+        self.assertEqual((self.tmp / "out/value").read_text(), "desired\n")
+        self.dev("restore", "absent", "--decision", edit["candidate"], fail=True)
+        self.assertFalse((self.tmp / "absent").exists())
+        original = self.dev("restore", "original", "--decision", seed["id"])
+        self.assertEqual(original["snapshot"], seed["snapshot"])
+        self.assertEqual((self.tmp / "original/value").read_text(), "old\n")
+        state = self.dev("inspect")
+        self.assertTrue(state["complete"])
+        self.dev("backup", "vault", "--incremental", "--expect", state["generation"])
+        replacement = self.tmp / "recovered"
+        self.cli("restore-runner", "vault", state["generation"], replacement, native=True)
+        portable = json.loads(profile.read_text())
+        portable["runner"] = replacement.name
+        path = self.tmp / "moved.json"
+        path.write_text(json.dumps(portable))
+        shutil.rmtree(self.site)
+        self.assertEqual(self.dev("inspect", project=path), state)
+        self.assertEqual(self.dev("restore", "again", project=path)["snapshot"], edit["candidate"])
+        self.assertEqual((self.tmp / "again/value").read_text(), "desired\n")
+
+    def test_two_projects_receive_only_the_selected_change(self):
+        self.create()
+        failed = self.change("wrong", "undesired")
+        self.assertEqual(json.loads(failed.stdout)["status"], "failed")
+        self.assertEqual(self.dev("review", "wrong")["status"], "failed")
+        self.dev("adopt", "wrong", fail=True)
+        ready = self.change("send")
+        receipt = self.dev("offer", "send", "delivery")
+        self.assertNotIn(b"scratch", (self.tmp / "delivery").read_bytes())
+        (self.source / "local").write_text("unrelated")
+        second = self.tmp / "independent"
+        self.cli("create", second, *self.flags)
+        shutil.rmtree(self.site)
+        shutil.rmtree(self.source)
+        self.witness.unlink()
+        proposal = self.dev("receive", "inbox", "delivery", "--expect", receipt["id"], project=second)
+        self.assertEqual(proposal["status"], "unverified")
+        review = self.dev("review", "inbox", "--restore", "review", project=second)
+        self.assertEqual((self.tmp / "review/local").read_text(), "unrelated")
+        self.assertNotEqual(review["candidate"], ready["candidate"])
+        self.dev("check", "verify", "inbox", "--trust", ready["candidate"], project=second, fail=True)
+        self.assertFalse(self.witness.exists())
+        self.dev("check", "verify", "inbox", "--trust", review["candidate"], project=second)
+        self.assertEqual(self.witness.read_text(), "desired\n")
+        self.assertEqual(self.dev("adopt", "verify", project=second)["snapshot"], review["candidate"])
+        self.assertTrue(self.dev("inspect", project=second)["complete"])
+
+    def test_invalid_or_overlapping_setup_and_no_implicit_git(self):
+        keep = self.tmp / "existing"
+        keep.mkdir()
+        (keep / "keep").write_text("untouched")
+        for destination in (keep, self.source / "inside", self.source):
+            self.cli("create", destination, *self.flags, fail=True)
+        self.assertEqual((keep / "keep").read_text(), "untouched")
+        self.assertFalse((self.source / "inside").exists())
+        for more in (("--input", "goal=rules"), ("--input", "extra=source tree/value"),
+                     ("--input", "bad name=rules"), ("--template", ".env.example", PIN),
+                     ("--check", self.check), ("--check-timeout-seconds", "0")):
+            self.cli("create", self.site, *self.flags, *more, fail=True)
+            self.assertFalse(self.site.exists())
+        tool = self.source / "unsafe"
+        shutil.copy2(self.check, tool)
+        self.cli("create", self.site, *self.flags, "--check", tool, fail=True)
+        tool.unlink()
+        self.cli("create", self.site, *self.flags[:-1], "0" * 64, fail=True)
+        for name in (".env", ".git"):
+            (self.source / name).touch()
+            self.cli("create", self.site, *self.flags, fail=True)
+            self.assertFalse(self.site.exists())
+            (self.source / name).unlink()
+        self.assertFalse(list(self.tmp.glob(".yard-create-*")))
+        seed = self.create()
+        self.cli("create", self.site, *self.flags, fail=True)
+        for args in (("patch",), ("verify-mirror",), ("github", "publish"),
+                     ("restore", self.source / "nested"), ("restore", self.site / "runner/artifacts"),
+                     ("backup", self.source / "backup"), ("backup", self.site / "runner/backups")):
+            self.dev(*args, fail=True)
+        self.assertFalse((self.source / "backup").exists())
+        profile = json.loads((self.site / "project.json").read_text())
+        (self.site / "bad.json").write_text(json.dumps({**profile, "mirror": "../source tree"}))
+        self.dev("current", project=self.site / "bad.json", fail=True)
+        self.assertEqual(self.dev("current")["id"], seed["id"])
+        self.assertFalse(self.witness.exists())
+
+    def test_concurrent_creation_never_replaces_a_winner(self):
+        def create(_):
+            return subprocess.run([sys.executable, "-B", self.tools / "dev", "create", self.site, *self.flags],
+                                  cwd=self.tmp, env={"PATH": ""}, capture_output=True, timeout=30)
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(create, range(4)))
+        ok = [r for r in results if r.returncode == 0]
+        self.assertEqual(len(ok), 1, results)
+        self.assertEqual(json.loads(ok[0].stdout)["id"], self.dev("current")["id"])
+        self.assertTrue(self.dev("inspect")["complete"])
+        self.assertFalse(list(self.tmp.glob(".yard-create-*")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -70,7 +70,10 @@ Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.
 They are unsuitable for untrusted submissions.
 
-Inspect the result, then select it explicitly.
+Inspect the result with `./dev review clarify`. Add `--restore DEST`
+to open an independent review copy in a new directory. Select the
+result explicitly. `./dev restore DEST` always uses adopted source,
+optionally at a historical `--decision ID`.
 
 ```sh
 ./dev adopt clarify

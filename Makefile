@@ -10,7 +10,7 @@ CRYPTO_LIBDIR ?= $(shell $(PKG_CONFIG) --variable=libdir libcrypto)
 CRYPTO_RPATH = $(if $(CRYPTO_LIBDIR),-Wl$(comma)-rpath$(comma)$(CRYPTO_LIBDIR))
 comma := ,
 
-.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-backup check-incremental check-v1 check-git check-dev bootstrap clean FORCE
+.PHONY: all toolchain check check-snapshots check-agents check-stores check-inspect check-loss check-backup check-incremental check-v1 check-git check-dev check-local bootstrap clean FORCE
 all: yard yard-io yard-recover yard-run
 
 # Network access is restricted to this explicit opt-in step.
@@ -130,7 +130,10 @@ check-stores: all
 check-git: all
 	bash tests/git-boundary.sh
 
-check-dev: all
+check-local: all
+	$(PYTHON) tests/yard_first.py
+
+check-dev: all check-local
 	$(PYTHON) tests/dev.py
 	$(PYTHON) tests/github.py
 	$(PYTHON) tests/projects.py

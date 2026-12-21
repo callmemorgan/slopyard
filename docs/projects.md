@@ -5,10 +5,12 @@ The project can use any language. A worker edits ordinary files in its
 assigned directory. The runner chooses which paths count, checks a fresh
 copy of the result, and selects what the next worker receives.
 
-`./dev --project FILE` uses the same Yard engine and GitHub adapter as
-Slopyard. Keep the profile, the runner and the check programs outside the
-Git mirror. Nothing in a submitted tree chooses the host programs. For a complete
-application, see the [T3 Code example](../examples/t3code).
+For a [plain folder](yard-first.md), `./dev create PROJECT --source FOLDER
+--check PROGRAM` prepares a trusted profile and saves the initial input.
+Use `./dev --project PROJECT` to work from it. To keep a Git endpoint,
+use the mirror setup below. In either case keep the profile, runner and
+checks outside the source. Nothing in a submitted tree chooses the
+host programs. See also the [T3 Code example](../examples/t3code).
 
 ## First assignment
 
@@ -72,15 +74,18 @@ involved. Approved environment templates remain local.
 
 Use a local JSON object up to 64 KiB. Relative paths start at the profile's
 directory. Duplicate or unknown fields fail. Never take a profile or a
-checker from a worker or incoming branch.
+checker from a worker or incoming branch. Supply exactly one of
+`source` and `mirror`. Pass the path of the file, or its containing
+directory for a profile named `project.json`.
 
 | Field | Meaning |
 | --- | --- |
 | `type` | `yard.project.v1` |
+| `source` | An ordinary directory for initial capture. With a manual profile, run `seed` once. No Git operations are available. |
 | `mirror` | A dedicated Git checkout for seed and Git operations. Use the desired fetch and push destination as `origin`. |
 | `runner` | A separate, existing private directory. Use an empty directory for a new runner, or point at an initialized or restored pair. |
-| `checks` | A nonempty, ordered array of distinct executable paths outside both directories. |
-| `inputs` | Optional map from [verification roles](evidence.md) to non-secret files outside the mirror and runner. Each check receives `YARD_INPUT_NAME` for each declared name. |
+| `checks` | A nonempty, ordered array of distinct executable paths outside the source and runner. |
+| `inputs` | Optional map from [verification roles](evidence.md) to non-secret files outside the source and runner. Each check receives `YARD_INPUT_NAME` for each declared name. |
 | `templates` | Optional map from exact relative `.env.example` paths to approved lowercase SHA-256 digests. |
 | `check_timeout_seconds` | Optional integer from 1 through 3600. The default is 30 per program. |
 
@@ -151,7 +156,7 @@ work without the mirror or installed checks. To resume a checkpoint with
 A restore is a separate runner. Keep only one writer responsible for each
 publication target.
 
-Keep the profile, checker programs, toolchain and Git history separately.
+Keep the profile, checker programs, toolchain and any Git history separately.
 [Recovery](recovery.md) restores the selected source, the other stored
 snapshots and runner evidence. It cannot reconstruct Git ancestry, issues,
 pull requests, dependencies or uncheckpointed work.

@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from yard_project import approved, reserved
+
 ROOT = Path(__file__).resolve().parent
 REMOTE = "origin"
 
@@ -113,30 +115,10 @@ def common_base(anchor, tip):
     return oid(bases[0])
 
 
-RESERVED = {b".git", b".yard", b".yard-runs", b".env", b".yard-runs-v1", b".yard-attempt-v1",
-            b".yard-private-v1"}
-TEMPLATE = b".env.example"
 CHUNK = 1 << 20
 LONGEST_ENTRY = 1 << 16
 LONGEST_LINK = 4096
 OBJECT_ID = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
-
-
-def reserved(leaf):
-    return leaf in RESERVED or leaf.startswith(b".env.")
-
-
-def approved(templates):
-    """Check {raw relative path: sha256 hex} for exact .env.example paths."""
-    result = {}
-    for name, digest in (templates or {}).items():
-        parts = name.split(b"/") if isinstance(name, bytes) else []
-        if (not parts or parts[-1] != TEMPLATE or b"\0" in name
-                or any(part in (b"", b".", b"..") or reserved(part) for part in parts[:-1])
-                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-            raise SystemExit(f"dev: invalid environment template {name!r}")
-        result[name] = digest
-    return result
 
 
 def safe_link(name, content):

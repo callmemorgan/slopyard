@@ -24,10 +24,12 @@ GITHUB_JOB = "yard/github/"
 COMPILER_PIN = b"slop.snapshot"
 OBJECT_ID = re.compile(rb"[0-9a-f]{64}")
 
-USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner and trusted checks
+USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=PATH]...
+./dev --project DIRECTORY_OR_CONFIG OPERATION ...
 ./dev --runner RESTORED_DIR OPERATION ...   # local operations on a restored pair
 ./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
+./dev restore DEST [--decision ID]         # new directory from adopted source
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
 ./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]
 ./dev private PROFILE save [--expect empty|VERSION]
@@ -169,18 +171,16 @@ def backup_project(vault, *args):
                   "--require", project["compiler"]["snapshot"])
 
 
-def save_mirror(store, tree):
-    flags = []
+def save_source(store, tree):
     if PROJECT:
-        for path, digest in PROJECT.templates.items():
-            flags.extend(("--template", path, digest))
-    return yard("save", store, tree, *flags).decode().strip()
+        return PROJECT.capture(yard, store, tree)
+    return yard("save", store, tree).decode().strip()
 
 
 def git_snapshot(tmp, store, revision=None):
     tree = tmp / "a"
     transport.read_tree(tree, revision or transport.head(), PROJECT.templates if PROJECT else None)
-    return save_mirror(store, tree)
+    return save_source(store, tree)
 
 
 def history(*cursor):
@@ -218,7 +218,7 @@ def mirror(op, target=None, *, anchor=None):
         # any patch. Neither dry run modifies the real index or checkout.
         if patch:
             transport.git("apply", "--binary", "-", data=patch, cwd=tmp / "a")
-        if save_mirror(tmp / "store", tmp / "a") != wanted:
+        if save_source(tmp / "store", tmp / "a") != wanted:
             raise SystemExit("dev: Git patch cannot represent this exact snapshot")
         transport.clean()
         transport.git("apply", "--check", "--index", "-", data=patch)
@@ -238,7 +238,7 @@ def start(name, *paths):
         # A refused project template edit must not reserve an empty attempt
         # and turn an otherwise recoverable runner into an ambiguous one.
         for path in flags[1::2]:
-            if any(transport.reserved(part) or part in (b"", b".", b"..")
+            if any(yard_project.reserved(part) or part in (b"", b".", b"..")
                    for part in os.fsencode(path).split(b"/")):
                 raise SystemExit("dev: invalid or reserved output path")
     base = record("current")
@@ -345,38 +345,63 @@ def changed_paths(before, after):
     return {json.loads(line)["path_hex"] for line in diff.splitlines()}
 
 
-def local_proposal(name):
-    task = record("status", name)
+def local_offer(task):
     if task.get("derivation") != "proposal" or not re.fullmatch(r"yard/[0-9a-f]{64}", task["job"]):
         raise SystemExit("dev: expected a local offer, use ./dev github for GitHub proposals")
     note = json.loads(task["note"] or "null")
     if not (isinstance(note, dict) and note.get("type") == "offer.v1"
             and isinstance(note.get("id"), str) and re.fullmatch("[0-9a-f]{64}", note["id"])):
         raise SystemExit("dev: missing offer identity")
-    return task, note["id"]
+    return note["id"]
 
 
 def handoff_path(value):
     if not value:
         raise SystemExit(USAGE)
     path = Path.cwd() / value
-    protected = [PROJECT.runner] if PROJECT else ([RESTORED] if RESTORED else [RUNS, STORE])
+    protected = [PROJECT.runner, PROJECT.root] if PROJECT else ([RESTORED] if RESTORED else [RUNS, STORE])
     if any(path.resolve().is_relative_to(root.resolve()) for root in protected):
-        raise SystemExit("dev: keep handoff files and review copies outside the runner and store")
+        raise SystemExit("dev: keep exports separate from project source, runner and store")
     return path
 
 
-def review_offer(name, destination=None):
-    task, offer = local_proposal(name)
-    changes = yard("diff", STORE, task["base"], task["candidate"])
+def restore_source(destination, decision=None):
+    selected = record("current") if decision is None else next(
+        (item for item in history() if item["id"] == decision), None)
+    if not selected:
+        raise SystemExit("dev: decision outside this runner's history")
+    path = handoff_path(destination)
+    snapshot = selected["snapshot"]
+    if yard("restore", STORE, snapshot, path).decode().strip() != snapshot:
+        raise SystemExit("dev: unexpected restore response")
+    return {**selected, "destination": str(path)}
+
+
+def review(name, destination=None):
+    task = record("status", name)
+    if task["job"].startswith(GITHUB_JOB):
+        raise SystemExit("dev: use ./dev github diff for a GitHub proposal")
+    if not task["candidate"]:
+        raise SystemExit("dev: expected a frozen candidate")
+    offer = local_offer(task) if task.get("derivation") == "proposal" else None
+    changes = []
+    for line in yard("diff", STORE, task["base"], task["candidate"]).splitlines():
+        change = json.loads(line)
+        try:
+            change["path"] = bytes.fromhex(change["path_hex"]).decode("utf-8")
+        except UnicodeDecodeError:
+            change["path"] = None
+        changes.append(change)
     if destination is not None:
         yard("restore", STORE, task["candidate"], handoff_path(destination))
-    return {"type": "review.v1", "offer": offer, "base": task["base"], "candidate": task["candidate"],
-            "changes": [json.loads(line) for line in changes.splitlines()]}
+    return {"type": "review.v1", "offer": offer, "attempt": name, "status": task["status"],
+            "base": task["base"], "candidate": task["candidate"],
+            "changes": changes}
 
 
 def check_offer(name, previous, trusted):
-    task, offer = local_proposal(previous)
+    task = record("status", previous)
+    offer = local_offer(task)
     if trusted != task["candidate"]:
         raise SystemExit("dev: --trust must name the reviewed local candidate")
     active = record("current")
@@ -623,7 +648,13 @@ def github(args):
 
 
 def main(op, *args):
+    if op == "create" and not PROJECT and not RESTORED:
+        import yard_project as projects
+
+        return projects.create(args, yard)
     if PROJECT:
+        if not PROJECT.git and op in ("github", "patch", "verify-mirror"):
+            raise SystemExit("dev: this project has no Git mirror")
         if op == "compiler":
             raise SystemExit("dev: compiler operations apply only to Slopyard")
         os.environ["YARD_BINARY"] = str((ROOT / "yard").resolve())
@@ -642,7 +673,7 @@ def main(op, *args):
         combine = action == "restore" and len(rest) == 3 and rest[-1] == "--with-current"
         roots = [ROOT, STORE, RUNS]
         if PROJECT:
-            roots.extend([PROJECT.mirror, PROJECT.runner])
+            roots.extend([PROJECT.root, PROJECT.runner])
         elif RESTORED:
             roots.append(RESTORED)
         flags = yard_private.arguments(profile, action, rest[:-1] if combine else rest, roots)
@@ -664,15 +695,26 @@ def main(op, *args):
             with tempfile.TemporaryDirectory() as directory:
                 tmp = Path(directory)
                 yard("restore", STORE, args[0], tmp / "source")
-                if save_mirror(tmp / "store", tmp / "source") != args[0]:
+                if save_source(tmp / "store", tmp / "source") != args[0]:
                     raise SystemExit("dev: seed does not match project policy")
         return record("seed", args[0])
+    if op == "seed" and not args and PROJECT and not PROJECT.git:
+        # A later edit to the original folder must never silently enter
+        # the store on a retry. The runner owns the input after seeding.
+        if os.path.lexists(RUNS / ".adoptions/state"):
+            active = record("current")
+            if active["previous"]:
+                raise SystemExit("dev: project already in use, see current or history")
+            return active
+        return record("seed", save_source(STORE, PROJECT.root))
     if op in ("seed", "verify-mirror") and len(args) <= 1:
         return mirror(op, *args)
     if op == "start" and args:
         return start(*args)
     if op == "inspect":
         return inspect_project(*args)
+    if op == "restore" and (len(args) == 1 or (len(args) == 3 and args[1] == "--decision")):
+        return restore_source(args[0], args[2] if len(args) == 3 else None)
     if op == "evidence" and len(args) == 1:
         return evidence(*args)
     if op == "offer" and len(args) in (2, 3) and args[1]:
@@ -682,11 +724,11 @@ def main(op, *args):
         return record("receive", args[0], "yard/" + active["id"], active["snapshot"],
                       handoff_path(args[1]), "--expect", args[3])
     if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
-        return review_offer(args[0], args[2] if len(args) == 3 else None)
+        return review(args[0], args[2] if len(args) == 3 else None)
     if op == "check" and len(args) == 4 and args[2] == "--trust":
         return check_offer(args[0], args[1], args[3])
     if op == "backup" and args and args[0] and not args[0].startswith("--"):
-        return backup_project(*args)
+        return backup_project(handoff_path(args[0]), *args[1:])
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):
         return compiler(*args)
     if (op in ("resume", "recheck") and len(args) == 2) or (
@@ -696,7 +738,7 @@ def main(op, *args):
     if op == "adopt" and len(args) == 1:
         task = project_task(args[0])
         if task["job"].startswith(GITHUB_JOB):
-            if RESTORED:
+            if RESTORED or (PROJECT and not PROJECT.git):
                 raise SystemExit("dev: a GitHub adoption needs its original mirror and freshness checks")
             expected = task["job"].removeprefix(GITHUB_JOB)
             active = record("current")
@@ -728,19 +770,21 @@ if __name__ == "__main__":
         sys.exit()
     try:
         if argv[0] == "--project":
-            import yard_git as transport
             import yard_project
 
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
-                                  "evidence", "private", "offer", "receive", "review")
+                                  "evidence", "private", "offer", "receive", "review", "restore")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"
             RUNS = PROJECT.runner / "runs"
             CHECKS = PROJECT.checks
-            transport.configure(PROJECT.mirror)
+            if PROJECT.git and argv[0] in (*GIT_OPS, "adopt"):
+                import yard_git as transport
+
+                transport.configure(PROJECT.root)
         elif argv[0] == "--runner":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
