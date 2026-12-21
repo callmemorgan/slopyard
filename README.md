@@ -4,10 +4,11 @@ Yard is an experimental local version store for software agents, built with [Slo
 
 A save takes a directory and returns one immutable snapshot ID. Identical trees produce the same ID even in different working directories. Changes to file bytes, executable bits, names, links or empty directories produce different IDs. Restore writes to a new directory. There is no repository initialization, staging area or current branch.
 
-**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Storage is local and unencrypted. By default Yard refuses `.git`, `.yard`, `.env`, `.env.*` and its two runner markers. You can approve [exact template bytes](docs/projects.md#templates-are-explicit-inputs) for `save`. It does not detect sensitive data elsewhere or apply ignore files.
+**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Ordinary snapshots, checkpoints and runner backups are plaintext. By default Yard refuses `.git`, `.yard`, `.env`, `.env.*` and its storage markers. You can approve [exact template bytes](docs/projects.md#templates-are-explicit-inputs) for `save`. It does not detect sensitive data elsewhere or apply ignore files.
 
 ## Project status
 
+- [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Transfer the history without a key and combine a chosen version with a trusted source snapshot at restore time.
 - [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
 - [Incremental backups](docs/incremental.md) copy missing objects into a private vault. Retry a transfer after interruption, restore any generation independently and model which objects a set of generations would retain.
 - [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
@@ -36,6 +37,8 @@ make check
 If an earlier checkout already occupies that directory, keep it and export `SLOP_DIR="$PWD/.toolchain/slop-$(cat slop.version)"` before the commands above. For an existing build of the pinned revision, set `SLOP_DIR` to its absolute path and skip the download. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
 
 The compiled commands run without a Slop installation. Each build keeps `yard`, `yard-io`, `yard-recover` and `yard-run` together in `build/runners/` and switches the `./yard` link after verifying the set. To install elsewhere, copy all four executables from the directory containing the resolved `yard` executable. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
+
+For private configuration, install [age](https://github.com/FiloSottile/age) and run `make check-private`. The [two-device walkthrough](docs/private.md#try-a-private-version) uses temporary keys and sample data.
 
 ## Try an agent workspace
 
@@ -188,4 +191,4 @@ Run `make check-v1` from a checkout containing the original Yard commit to exerc
 - The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses the same decoder to check the manifest and referenced blobs before installation.
 - The [Slop runner](src/runner.slop) controls attempts and [selects outputs](src/projection.slop). The native helpers provide [durable file operations](native/session.c) and [verifier execution](native/check.c).
 
-A completed manifest is the unit of visibility. An interrupted save may leave unreferenced blobs. Filesystem traversal does not freeze other writers, and reads assume an immutable store. This milestone does not implement automatic capture, distributed synchronization, encryption, sandboxing or semantic merge.
+A completed manifest is the unit of visibility. An interrupted save may leave unreferenced blobs. Filesystem traversal does not freeze other writers, and reads assume an immutable store. This milestone does not implement automatic capture, distributed synchronization, general store encryption, sandboxing or semantic merge.

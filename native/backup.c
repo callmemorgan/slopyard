@@ -83,6 +83,7 @@ int yard_vault(const char *path, const char *store, const char *runs, bool creat
         check_location(store, parent, true);
         check_location(runs, parent, true);
         check_parent(fd);
+        outside_private(fd);
         if (exists(fd, POOL))
             errx(1, "cannot nest vaults in an incremental vault");
         if (create)
@@ -99,7 +100,7 @@ int yard_vault(const char *path, const char *store, const char *runs, bool creat
     return dir;
 }
 
-static int destination(const char *path, const char *vault, const char **leaf)
+int yard_destination(const char *path, const char *vault, const char **leaf)
 {
     char *copy = strdup(path);
     if (!copy)
@@ -113,8 +114,9 @@ static int destination(const char *path, const char *vault, const char **leaf)
     if (vault)
         check_location(vault, parent, true);
     check_parent(dir);
+    outside_private(dir);
     if (exists(dir, POOL))
-        errx(1, "cannot install a runner inside an incremental vault");
+        errx(1, "choose a destination outside the vault");
     free(copy);
     if (exists(dir, *leaf))
         errx(1, "restore destination already exists");
@@ -324,7 +326,7 @@ static void prepare(int argc, char **argv, bool restore)
     char prefix[HEADER], id[65], token[TOKEN+1];
     if (!strcmp(argv[1], "restore-pool")) {
         const char *leaf;
-        parent = destination(argv[4], argv[2], &leaf);
+        parent = yard_destination(argv[4], argv[2], &leaf);
         int vault = directory(AT_FDCWD, argv[2]);
         int out = stage(parent, true, token);
         yard_pool_restore(vault, argv[3], out);
@@ -340,7 +342,7 @@ static void prepare(int argc, char **argv, bool restore)
         const char *leaf;
         if (strcmp(argv[3], id))
             errx(1, "different generation");
-        parent = destination(argv[4], argv[2], &leaf);
+        parent = yard_destination(argv[4], argv[2], &leaf);
         int vault = directory(AT_FDCWD, argv[2]);
         int root = directory(vault, id);
         readback = stored_manifest(root);
@@ -352,6 +354,7 @@ static void prepare(int argc, char **argv, bool restore)
         store = directory(AT_FDCWD, argv[2]);
         runs = directory(AT_FDCWD, argv[3]);
         parent = yard_vault(argv[4], argv[2], argv[3], true);
+        outside_private(parent);
         if (flock(parent, LOCK_SH) < 0 || exists(parent, POOL))
             errx(1, "use --incremental for an incremental vault");
         if (exists(parent, id)) {
@@ -375,7 +378,7 @@ static void publish(char **argv, bool restore)
     const char *leaf = argv[3];
     char name[sizeof(RESTORE) + TOKEN];
     stage_name(name, restore ? argv[3] : argv[4], restore);
-    int parent = restore ? destination(argv[2], NULL, &leaf) : directory(AT_FDCWD, argv[2]);
+    int parent = restore ? yard_destination(argv[2], NULL, &leaf) : directory(AT_FDCWD, argv[2]);
     int dir = directory(parent, name);
     struct stat st;
     if (fstat(dir, &st) || st.st_uid != geteuid() || (st.st_mode & 077))

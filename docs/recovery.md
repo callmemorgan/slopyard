@@ -1,5 +1,9 @@
 # Backing up and moving a runner
 
+[Private configuration vaults](private.md) move separately with
+`yard private transfer`. Keep their keys and trusted version IDs
+independent of the plaintext runner backup.
+
 Milestone 3a.2 lets a new worker use a checkpoint or candidate on another
 Linux installation. Keep the [store and runner](inspection.md) together.
 The project can carry the full Slop source in its own store. The machine

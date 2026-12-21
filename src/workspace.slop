@@ -75,7 +75,7 @@ fn save_batch(store:Store,root:Bytes,tree:PathTree,prefix first count:usize,t:Te
 // encrypted storage. Approving a template does not relax other path rules.
 pub fn reserved(name:Bytes)->Bool =
   name==".git" || name==".yard" || name==".env" || starts_with(name,0,".env.") ||
-  name==".yard-runs-v1" || name==".yard-attempt-v1"
+  name==".yard-runs-v1" || name==".yard-attempt-v1" || name==".yard-private-v1"
 
 pub fn save(store:Store,raw:Bytes)->Result[Bytes,Bytes] =
   save_tree(store,raw,templates(),true)

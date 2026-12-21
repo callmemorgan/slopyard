@@ -113,7 +113,8 @@ def common_base(anchor, tip):
     return oid(bases[0])
 
 
-RESERVED = {b".git", b".yard", b".yard-runs", b".env", b".yard-runs-v1", b".yard-attempt-v1"}
+RESERVED = {b".git", b".yard", b".yard-runs", b".env", b".yard-runs-v1", b".yard-attempt-v1",
+            b".yard-private-v1"}
 TEMPLATE = b".env.example"
 CHUNK = 1 << 20
 LONGEST_ENTRY = 1 << 16

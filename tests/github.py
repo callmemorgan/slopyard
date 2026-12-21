@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 from dev import ProjectCase
+from private import AGE, KEYGEN, SECRET, MARK, fixture_key, sha
 
 
 class GitHub(ProjectCase):
@@ -51,6 +52,52 @@ class GitHub(ProjectCase):
 
     def publish(self, *args, **kwargs):
         return self.dev("github", "publish", *args, **kwargs)
+
+    @unittest.skipUnless(AGE and KEYGEN, "install age to test private history")
+    def test_private_version_is_absent_from_publication_and_runner_backups(self):
+        tmp = self.repo.parent
+        key = tmp / "identity"
+        recipients = tmp / "recipients"
+        recipients.write_bytes(fixture_key(key))
+        vault = tmp / "separate"
+        store = self.repo / ".yard"
+        yard = self.repo / "yard"
+        private_name = ".env.local-developer-only"
+        self.dev("start", "editing", "source")
+        work = self.runs / "editing/work"
+        (work / "source").write_text("public change\n")
+        (work / private_name).write_bytes(SECRET)
+        self.dev("checkpoint", "editing", fail=True)
+        before = self.dev("status", "editing")
+        receipt = subprocess.check_output([
+            yard, "private", "save", vault, work, "--recipients", recipients,
+            "--age", AGE, "--file", private_name,
+        ])
+        version = json.loads(receipt)["version"]
+        self.assertEqual(self.dev("status", "editing"), before)
+        self.dev("finish", "editing")
+        self.dev("clean", "editing")
+        selected = self.dev("adopt", "editing")
+        sent = self.publish("--push")
+        self.assertEqual(self.origin("ls-tree", "-r", "--name-only", "main"),
+                         b"drop\nsource\n")
+        self.assertEqual(self.origin("show", "main:source"), b"public change\n")
+        backup = tmp / "public-backup"
+        subprocess.check_output([yard, "backup", store, self.runs, backup, "--incremental"])
+        # Include all Git objects, even unreferenced ones, and every payload
+        # area of the ordinary backup, including private runner records.
+        objects = self.origin("cat-file", "--batch-all-objects", "--batch")
+        payload = b"".join(p.read_bytes() for root in (store, self.runs, backup)
+                           for p in root.rglob("*") if p.is_file())
+        encrypted = (vault / MARK / "blobs" / version).read_bytes()
+        for needle in (SECRET, key.read_bytes(), sha(SECRET).encode(), encrypted, version.encode(),
+                       private_name.encode(), str(vault).encode(), recipients.read_bytes().strip()):
+            self.assertNotIn(needle, objects + payload + json.dumps(sent).encode())
+        combined = tmp / "trusted copy"
+        subprocess.check_output([yard, "private", "restore", vault, version, combined,
+                                 "--identity", key, "--age", AGE, "--with", store, selected["snapshot"]])
+        self.assertEqual((combined / private_name).read_bytes(), SECRET)
+        self.assertEqual((combined / "source").read_text(), "public change\n")
 
     def test_inert_pr_with_local_delta_and_binary_changes(self):
         self.dev("start", "local", "mine")

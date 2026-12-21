@@ -5,6 +5,8 @@
 #include <stdbool.h>
 
 int yard_backup(int argc, char **argv);
+int yard_private(int argc, char **argv);
+int yard_destination(const char *path, const char *vault, const char **leaf);
 void yard_member(int parent, const char *name, int dest, const char *target,
                  uintmax_t size, const char *expected);
 

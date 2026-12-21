@@ -9,6 +9,7 @@ use inspection.{inspect}
 use inspection_json.{Report}
 use backup.{backup,incremental,send,verify_backup,restore_runner}
 use retention.{retention}
+use private.{private_command,private_usage}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -44,6 +45,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard retention VAULT [--keep GENERATION]...\n")
   buf_append(dst,"yard verify-backup VAULT GENERATION [--require SNAPSHOT]...\n")
   buf_append(dst,"yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...\n")
+  buf_append(dst,private_usage())
   buf_take_bytes(dst)
 }
 
@@ -51,6 +53,7 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()==1 && arg(0)=="--help" { return Ok(usage()) }
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
+  if op=="private" { return private_command() }
   if decision_op(op) { return decide() }
   if op=="retention" { return retention(arg(1)) }
   if op=="backup" || op=="transfer" || op=="verify-backup" || op=="restore-runner" { return transfer(op) }

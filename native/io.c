@@ -299,6 +299,8 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strncmp(argv[1], "private-", 8))
+        return yard_private(argc, argv);
     if (argc >= 2 && !strncmp(argv[1], "pool-", 5))
         return yard_pool(argc, argv);
     if (argc >= 2 && (!strncmp(argv[1], "backup-", 7) || !strncmp(argv[1], "restore-", 8)))

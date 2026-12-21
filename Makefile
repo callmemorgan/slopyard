@@ -52,7 +52,7 @@ define link_native
 	mv -Tf "$$stage/$@" "$@"
 endef
 
-yard-io: native/io.c native/backup.c native/backup.h native/pool.c native/recover.c native/dirs.h
+yard-io: native/io.c native/backup.c native/backup.h native/pool.c native/private.c native/recover.c native/dirs.h
 	$(call link_native,-DYARD_WRITER)
 
 yard-recover: native/recover.c
@@ -73,6 +73,15 @@ check-files: check-inventory
 	$(PYTHON) tests/handoff.py
 	$(PYTHON) tests/links.py
 	$(PYTHON) tests/templates.py
+	$(PYTHON) tests/private.py
+
+# Encryption is optional for ordinary builds. Require real age tools for
+# the release test, including a complete disposable Git publication.
+.PHONY: check-private
+check-private: all
+	@command -v age >/dev/null && command -v age-keygen >/dev/null || { echo 'Install age and age-keygen for check-private.' >&2; exit 1; }
+	$(PYTHON) tests/private.py
+	$(PYTHON) tests/github.py GitHub.test_private_version_is_absent_from_publication_and_runner_backups
 
 check-agents: check-runner check-transfers
 check-runner: all

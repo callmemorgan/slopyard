@@ -17,6 +17,9 @@ had never existed and humans had never written software?”
   fixed outputs. Check the verdict and inspect the result before choosing
   it with `./dev adopt NAME`. Retain the working directory if it contains
   unfinished work. Checkpoints include scratch files and are unencrypted.
+- Keep [private configuration](docs/private.md) in a separate encrypted
+  vault. Never use real credentials in fixtures. `make check-private`
+  exercises age, recovery and a disposable public mirror.
 - On a stopped runner, `./dev inspect` verifies history and checks for the
   [pinned Slop source](docs/inspection.md#the-yard-project). Exit 2 reports
   incomplete coverage. Keep the store and runner directories together.

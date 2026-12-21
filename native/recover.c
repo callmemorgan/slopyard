@@ -88,6 +88,9 @@ static bool outside_store(int store, int parent)
     int fd = dup(parent);
     bool outside = false;
     while (fd >= 0 && !same_dir(&here, &boundary)) {
+        struct stat marker;
+        if (!fstatat(fd, ".yard-private-v1", &marker, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+            break;
         int up = openat(fd, "..", O_PATH | dir_flags);
         close(fd);
         fd = up;
