@@ -34,7 +34,7 @@ cat "$d/next/message"
   "snapshot": {
     "store": "builds",
     "format": "yard-snapshot-v1",
-    "id": "89d84ec9e2e60dfe73332bf5a3d34a50c202243856b048807c0630ab22a21545"
+    "id": "7d2d309ea537975d252b4a8b2b41a6856158c43bcd1fa7dc6133bb411213f977"
   }
 }
 ```

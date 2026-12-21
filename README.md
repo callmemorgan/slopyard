@@ -30,7 +30,9 @@ make
 make check
 ```
 
-`make toolchain` fetches the [pinned Slop revision](slop.version), builds it in `.toolchain/sloplang` and runs its native checks. For an existing built checkout, skip the download and pass `SLOP_DIR=/path/to/sloplang` to Make. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
+`make toolchain` fetches the [pinned Slop revision](slop.version) ([Milestone 33](https://github.com/callmemorgan/sloplang/commit/35763aea33e45696ccee6204517b15a90b331624)), builds it in `.toolchain/sloplang` and runs its native checks. Yard loads the standard library from that installation with `--std-root`. The [compiler source snapshot](slop.snapshot) lets a [recovered runner](docs/recovery.md#recover-the-compiler-used-by-yard) rebuild offline.
+
+If an earlier checkout already occupies that directory, keep it and export `SLOP_DIR="$PWD/.toolchain/slop-$(cat slop.version)"` before the commands above. For an existing build of the pinned revision, set `SLOP_DIR` to its absolute path and skip the download. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
 
 The compiled commands run without a Slop installation. Each build keeps `yard`, `yard-io`, `yard-recover` and `yard-run` together in `build/runners/` and switches the `./yard` link after verifying the set. To install elsewhere, copy all four executables from the directory containing the resolved `yard` executable. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
 

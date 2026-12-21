@@ -27,17 +27,16 @@ toolchain:
 	test "$$(git -C "$$dest" rev-parse HEAD)" = "$(SLOP_PIN)" || { echo 'unexpected Slop version' >&2; exit 1; }; \
 	$(MAKE) -C "$$dest" check
 
-# Slop resolves imports inside a single root. Publish one complete set of
-# executables. Active processes still resolve /proc/self/exe and their
-# matching helpers after a later build atomically replaces the entry link.
+# Resolve std.* from the pinned compiler, independently of the project.
+# Publish one complete set of executables. Active processes still resolve
+# /proc/self/exe and their matching helpers after a later build.
 yard: FORCE yard-io yard-recover yard-run
 	@set -eu; \
 	test -x "$(SLOP_DIR)/build/slopc" || { echo 'Run make toolchain or set SLOP_DIR to a built Slop checkout.' >&2; exit 1; }; \
 	mkdir -p build/runners; stage=$$(mktemp -d build/modules.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	cp -R "$(SLOP_DIR)/std" "$$stage/"; cp src/*.slop "$$stage/"; \
 	mkdir "$$stage/bin"; cp yard-io yard-recover yard-run "$$stage/bin/"; \
-	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/yard.slop" -o "$$stage/bin/yard"; \
+	"$(SLOP_DIR)/slop" build --root src --std-root "$(SLOP_DIR)/std" src/yard.slop -o "$$stage/bin/yard"; \
 	(cd "$$stage/bin" && sha256sum yard yard-io yard-recover yard-run) > "$$stage/sums"; \
 	sum=$$(sha256sum "$$stage/sums"); dest=build/runners/$${sum%% *}; \
 	if [ ! -d "$$dest" ]; then mv -Tn "$$stage/bin" "$$dest" || test -d "$$dest"; fi; \
@@ -107,13 +106,12 @@ check-incremental: all
 check-stores: all
 	@set -eu; stage=$$(mktemp -d build/stores.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	cp -R "$(SLOP_DIR)/std" "$$stage/"; \
 	cp src/*.slop tests/contract.slop tests/disk.slop tests/driver.slop "$$stage/"; \
 	ln -s ../../yard-io ../../yard-recover "$$stage/"; \
-	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/disk.slop" -o "$$stage/disk"; \
+	"$(SLOP_DIR)/slop" build --root "$$stage" --std-root "$(SLOP_DIR)/std" "$$stage/disk.slop" -o "$$stage/disk"; \
 	cp tests/memory.slop "$$stage/store.slop"; \
 	cp tests/files.slop "$$stage/"; \
-	"$(SLOP_DIR)/slop" build --root "$$stage" "$$stage/driver.slop" -o "$$stage/memory"; \
+	"$(SLOP_DIR)/slop" build --root "$$stage" --std-root "$(SLOP_DIR)/std" "$$stage/driver.slop" -o "$$stage/memory"; \
 	$(PYTHON) tests/storage.py "$$stage"
 
 check-git: all
