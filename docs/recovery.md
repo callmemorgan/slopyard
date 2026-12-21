@@ -166,6 +166,12 @@ the recorded paths and pins. A missing or changed program at execution is
 It cannot be mixed with `--rebind`. Every fresh result has its own attempt
 name. Historical evidence stays unchanged.
 
+For [declared verification files](evidence.md), repeat
+`--input NAME=/new/file` for every input to change locations. Inspection
+lists their names and digests. Bring those files to the replacement
+installation separately. A new suite selected by `recheck --check`
+needs its complete input declarations too.
+
 Retrying an interrupted preparation with the original request must match
 the stored paths and pins, even for two different paths with identical
 bytes. A retry uses the original checkpoint if the parent has since moved.

@@ -7,6 +7,8 @@ use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,obje
 use store.{local,get}
 use catalog.{Graph,encode,decode}
 use history.{valid_id}
+use inputs.{same_inputs}
+use attempt_json.{input_fields}
 use inspection_json.{Report,report}
 use generation.{manifest,pending,external_checkers}
 
@@ -19,9 +21,11 @@ pub type Scan = {generation:Bytes,head:Bytes,selected:Bytes,files:Bytes,index:By
 fn record(state:State,raw:Bytes)->Record = {
   let p=state.plan
   let pins=buffer()
+  let fields=buffer()
+  input_fields(fields,p.inputs,false)
   for i in 0..map_len(p.checks) { buf_append(pins,text_get(p.pins,i)) }
   Record(p.key,raw,raw[0..64],p.base,state.status,p.parent,p.origin,state.checkpoint,
-         state.candidate,buf_take_bytes(pins))
+         state.candidate,buf_take_bytes(pins),buf_take_bytes(fields))
 }
 
 fn line(dst:Buffer,tag value:Bytes)->Unit = {
@@ -84,6 +88,7 @@ fn related(child parent:State)->Bool = {
     if parent.status=="preparing" || parent.checkpoint=="" || child.checkpoint=="" { return false }
   } else if parent.status!="passed" { return false }
   // Resume, replay and undo inherit the ordered pins.
+  if map_len(base.inputs.names)>0 && !same_inputs(base.inputs,p.inputs,false) { return false }
   if map_len(p.checks)!=map_len(base.checks) { return false }
   for i in 0..map_len(p.checks) {
     if text_get(p.pins,i)!=text_get(base.pins,i) { return false }

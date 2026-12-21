@@ -233,6 +233,10 @@ class ExternalProject(unittest.TestCase):
             "check-string": {"checks": "check.sh"}, "missing-runner": {"runner": "../absent"},
             "missing-check": {"checks": ["../checks/absent.sh"]},
             "plain-check": {"checks": ["../checks/plain.sh"]},
+            "input-list": {"inputs": ["tool"]},
+            "bad-input-name": {"inputs": {"invalid name": "tool"}},
+            "input-under-mirror": {"inputs": {"tool": "../mirror/README"}},
+            "input-under-runner": {"inputs": {"tool": "../runner/anything"}},
             "check-in-mirror": {"checks": ["../mirror/inside.sh"]},
             "runner-in-mirror": {"runner": "../mirror/runner"},
             "config-in-mirror": {"at": self.mirror / "project.json", "mirror": ".",
@@ -269,6 +273,35 @@ class ExternalProject(unittest.TestCase):
         self.check.write_text("#!/bin/sh\nexit 0\n")
         self.dev("adopt", "task", fail=True)
         self.assertEqual(self.dev("current"), decision)
+
+    def test_project_inputs_and_local_evidence(self):
+        rules = self.check.parent / "rules"
+        rules.write_text("allowed\n")
+        self.check.write_text('#!/bin/sh\nset -eu\nread -r mode < "$YARD_INPUT_POLICY"\ntest "$mode" = allowed\n')
+        self.write_config(self.config, inputs={"POLICY": "../checks/rules"})
+        self.dev("seed")
+        self.dev("start", "edit", "README")
+        moved = self.check.parent / "moved"
+        moved.write_bytes(rules.read_bytes())
+        self.write_config(self.config, inputs={"POLICY": "../checks/moved"})
+        self.dev("finish", "edit", fail=True)
+        self.assertEqual(self.dev("status", "edit")["status"], "working")
+        self.write_config(self.config, inputs={"POLICY": "../checks/rules"})
+        task = self.dev("finish", "edit")
+        self.assertEqual(task["inputs"][0]["sha256"], sha(rules.read_bytes()))
+        self.assertTrue(self.dev("evidence", "edit")["match"])
+        self.write_config(self.config, inputs={"POLICY": "../checks/moved"})
+        self.dev("adopt", "edit", fail=True)
+        rules.unlink()
+        fresh = self.dev("recheck", "relocated", "edit")
+        self.assertEqual(fresh["status"], "passed")
+        self.assertEqual(fresh["inputs"][0]["path"], str(moved))
+        self.dev("adopt", "relocated")
+        moved.unlink()
+        self.dev("evidence", "relocated", fail=True)
+        self.assertTrue(self.dev("inspect")["complete"])
+        self.dev("start", "missing", "README", fail=True)
+        self.assertFalse((self.runner / "runs/missing").exists())
 
     def test_checker_deadline_and_offline_recovery(self):
         self.write_config(self.config, check_timeout_seconds=1)

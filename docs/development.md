@@ -90,6 +90,11 @@ replay and undo bind the saved checker digests to the current project
 programs. Adoption requires results from those exact paths. Imported
 proposals still require the [GitHub trust step](github.md).
 
+The helper also records the Slop launcher, Slop compiler and C compiler
+used by the project. Use `./dev evidence NAME` to compare a result with
+the local installation. After an intentional compiler upgrade, read
+[how to refresh those inputs](evidence.md#relocate-or-upgrade).
+
 If verification stops partway through, `./dev retry NAME` or a matching
 `./dev finish` starts the entire suite again on the frozen candidate.
 Partial results remain visible until a retry. A terminal result stays fixed.

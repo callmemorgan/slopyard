@@ -70,8 +70,10 @@ guess the contents of a lost record.
   `unreferenced_snapshots` count excluded objects. These counts confer no
   permission to delete anything.
 - `attempts` contains names, record digests, statuses, source and recovery
-  references, parent names and ordered checker `pins`. Notes, file contents,
-  job labels and absolute checker paths stay out of the report.
+  references, parent names and ordered checker `pins`. For declared
+  [verification inputs](evidence.md) it includes names, SHA-256 values
+  and executable bits. Notes, file contents, job labels and absolute
+  program and input paths stay out of the report.
 - `checkers` reports whether each pinned SHA-256 has matching program bytes
   in the source blob store (`stored`) and whether a source manifest names
   them (`referenced`). A loose copy may be present today without being

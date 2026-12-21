@@ -8,8 +8,9 @@ use store.{Store,local,verify}
 use files.{restore}
 use workspace.{save_tree,inherited}
 use projection.{project,transfer}
-use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,
+use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,
              outcome,same_answer,same_plan,add_path,fits}
+use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
 
@@ -36,7 +37,9 @@ pub fn run()->Result[Bytes,Bytes] = {
   }
   // An ineligible parent or binding must not reserve an ambiguous name
   // in a recovered runner. Confirm both again under the attempt lock.
-  if derived(op) || op=="resume" || op=="recheck" {
+  if op=="start" then {
+    fits(working(plan(arg(3),3)?,"",""))?
+  } else if derived(op) || op=="resume" || op=="recheck" {
     let request=inherit(arg(2),op,3)?
   }
   let mut args=Vec[Bytes]()
@@ -67,7 +70,7 @@ fn pin(checks:WordMap,pins:Strings,value:Bytes)->Result[Unit,Bytes] = {
   Ok()
 }
 
-type Programs = {paths:WordMap,pins:Strings}
+type Programs = {paths:WordMap,pins:Strings,inputs:Inputs}
 type Parent = {source:State,suite:Programs}
 
 fn inherit(runs op:Bytes,key_at:usize)->Result[Parent,Bytes] = {
@@ -89,58 +92,76 @@ fn inherit(runs op:Bytes,key_at:usize)->Result[Parent,Bytes] = {
 // Relocation changes only locators. A recheck with --check is the one
 // operation that can deliberately select a different suite.
 fn bind(p:Plan,first:usize,recheck:Bool)->Result[Programs,Bytes] = {
-  if argc()==first { return Ok(Programs(p.checks,p.pins)) }
-  let flag=arg(first)
-  let replace=recheck && flag=="--check"
-  if !replace && flag!="--rebind" { return Err("expected --rebind PROGRAM") }
-  if !replace && (argc()-first)/2!=map_len(p.checks) {
-    return Err("expected one local program per saved checker")
-  }
+  let mut flag=""
   let paths=word_map()
   let pins=strings()
+  let files=inputs()
   let mut i=first
   while i<argc() decreases argc()-i {
-    if arg(i)!=flag { return Err("cannot mix checker options") }
-    let slot=map_len(paths)
-    pin(paths,pins,arg(i+1))?
-    if !replace && text_get(pins,slot)!=text_get(p.pins,slot) {
-      return Err("local checker does not match saved pin in order")
+    if arg(i)=="--input" then bind_input(files,arg(i+1))?
+    else {
+      if flag=="" { flag=arg(i) }
+      if flag!=arg(i) || (flag!="--rebind" && !(recheck && flag=="--check")) {
+        return Err("expected --rebind or a new recheck suite")
+      }
+      let slot=map_len(paths)
+      pin(paths,pins,arg(i+1))?
+      if flag=="--rebind" && (slot>=map_len(p.checks) || text_get(pins,slot)!=text_get(p.pins,slot)) {
+        return Err("local checker does not match saved pin in order")
+      }
     }
     i=i+2
   }
-  Ok(Programs(paths,pins))
+  // Only an explicit replacement suite can drop or change input pins.
+  // Historical plans without declarations can acquire them on a new run.
+  if flag=="--check" { return Ok(Programs(paths,pins,files)) }
+  if flag=="--rebind" && map_len(paths)!=map_len(p.checks) {
+    return Err("expected one local program per saved checker")
+  }
+  let bound=if map_len(files.names)==0 then p.inputs else files
+  if map_len(p.inputs.names)>0 && !same_inputs(p.inputs,bound,false) {
+    return Err("local inputs do not match saved pins")
+  }
+  if map_len(bound.names)>0 && map_len(p.checks)==0 { return Err("inputs require checks") }
+  if flag=="" { return Ok(Programs(p.checks,p.pins,bound)) }
+  Ok(Programs(paths,pins,bound))
 }
 
-fn plan(key:Bytes)->Result[Plan,Bytes] = {
-  let job=arg(5)
-  let base=arg(6)
+fn plan(key:Bytes,key_at:usize)->Result[Plan,Bytes] = {
+  let job=arg(key_at+1)
+  let base=arg(key_at+2)
   if !valid_operation(job) || !valid_id(base) { return Err("invalid job or base ID") }
   let allowed=word_map()
   let checks=word_map()
   let pins=strings()
+  let files=inputs()
   let mut fixed=false
-  let mut i=7
+  let mut i=key_at+3
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     let value=arg(i+1)
     if flag=="--check" {
       pin(checks,pins,value)?
+    } else if flag=="--input" {
+      bind_input(files,value)?
     } else if flag=="--allow" || flag=="--fixed" {
       if map_len(allowed)>0 && fixed!=(flag=="--fixed") { return Err("cannot mix fixed and selectable outputs") }
       fixed=flag=="--fixed"
       add_path(allowed,value)?
-    } else { return Err("expected --check, --allow or --fixed") }
+    } else { return Err("expected --check, --input, --allow or --fixed") }
     i=i+2
   }
-  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins))
+  if map_len(files.names)>0 && map_len(checks)==0 { return Err("inputs require checks") }
+  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files))
 }
 
 fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
-  if op=="start" { return Ok(working(plan(key)?,"","")) }
+  if op=="start" { return Ok(working(plan(key,4)?,"","")) }
   let parent=inherit(loc.runs,op,4)?
   let source=parent.source
   let p=source.plan
-  let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,parent.suite.paths,parent.suite.pins)
+  let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -201,15 +222,26 @@ fn paths(names:WordMap)->Vec[Bytes] = {
   move(list)
 }
 
-fn check_one(loc:Location,candidate program digest:Bytes)->Result[Bytes,Bytes] = {
+fn check_one(loc:Location,candidate:Bytes,p:Plan,slot:usize)->Result[Bytes,Bytes] = {
   // A checker may create build artifacts. Never share its tree with another
   // checker, the author or the final consumer.
   wipe("check")?
   let restored=restore(loc.store,candidate,loc.check)?
   if restored!=join_bytes(candidate,"\n") { return Err("invalid verification tree") }
-  let result=invoke("yard-run","check",loc.check,program,digest,"")?
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-run")?)
+  args.push("check")
+  args.push(loc.check)
+  args.push(map_key(p.checks,slot))
+  args.push(text_get(p.pins,slot))
+  for i in 0..map_len(p.inputs.names) {
+    args.push(map_key(p.inputs.names,i))
+    args.push(text_get(p.inputs.paths,i))
+    args.push(text_get(p.inputs.pins,i))
+  }
+  let result=response(capture(args,""),"check")?
   wipe("check")?
-  if result!="passed\n" && result!="failed\n" && result!="unavailable\n" && result!="interrupted\n" {
+  if result.len==0 || result[result.len-1]!=10 || !check_result(p,result[0..result.len-1]) {
     return Err("unexpected verifier response")
   }
   Ok(result[0..result.len-1])
@@ -223,7 +255,7 @@ fn checks(loc:Location,p:Plan,checkpoint_id recovery_note:Bytes,a:Answer,id:Byte
   let mut current=State(p,checkpoint_id,recovery_note,a,verdict(p,results),id,results)
   persist(current)?
   for i in 0..map_len(p.checks) {
-    let value=check_one(loc,id,map_key(p.checks,i),text_get(p.pins,i))?
+    let value=check_one(loc,id,p,i)?
     text_set(results,i,value)
     current=State(p,checkpoint_id,recovery_note,a,verdict(p,results),id,results)
     persist(current)?
@@ -264,7 +296,8 @@ fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
   let prior=parent.source
   verify(loc.store,prior.candidate)?
   let p=prior.plan
-  let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,parent.suite.paths,parent.suite.pins)
+  let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
   checks(loc,next,"","",prior.answer,prior.candidate)
 }
 
@@ -281,7 +314,8 @@ fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
   let original=if op=="undo" then prior.candidate else p.base
   let replacement=if op=="undo" then p.base else prior.candidate
   let change=transfer(loc.store,original,replacement,base,names)?
-  let next=Plan(key,job,base,p.key,"",op,false,p.allowed,parent.suite.paths,parent.suite.pins)
+  let next=Plan(key,job,base,p.key,"",op,false,p.allowed,
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
   checks(loc,next,"","",a,change.id)
@@ -305,7 +339,7 @@ fn propose(loc:Location,key record:Bytes)->Result[State,Bytes] = {
   }
   if map_len(allowed)==0 { return Err("proposal requires --allow PATH") }
   let message=note(i)?
-  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings())
+  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs())
   let names=paths(allowed)
   let change=transfer(loc.store,before,after,base,names)?
   let a=Answer("ready",message,change.outputs,change.deletions)
@@ -354,7 +388,7 @@ fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
     let prior=load(record,key)?
     if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
     if op=="start" {
-      if !same_plan(prior.plan,plan(key)?) { return Err("different start for existing attempt") }
+      if !same_plan(prior.plan,plan(key,4)?) { return Err("different start for existing attempt") }
     } else {
       // Check the original request, but keep the exact recorded origin.
       // The parent may have taken another checkpoint since preparation.
@@ -363,7 +397,8 @@ fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
       let parent=inherit(loc.runs,op,4)?
       let base=parent.source.plan
       let suite=parent.suite
-      let next=Plan(key,base.job,base.base,p.parent,p.origin,"",base.fixed,base.allowed,suite.paths,suite.pins)
+      let next=Plan(key,base.job,base.base,p.parent,p.origin,"",base.fixed,base.allowed,
+                    suite.paths,suite.pins,suite.inputs)
       if !same_plan(p,next) { return Err("different resume for existing attempt") }
     }
     return materialize(loc,prior,true)

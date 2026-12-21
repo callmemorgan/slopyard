@@ -2,6 +2,7 @@
 use attempt.{State,Answer,Plan,outcome,selected,add_path,terminal}
 use json.{at,advance,member,object_start,string,skip_space,read_json}
 use history.{hex_path}
+use inputs.{Inputs}
 
 pub fn quote(dst:Buffer,value:Bytes)->Unit = {
   let digits="0123456789abcdef"
@@ -38,6 +39,28 @@ fn paths(dst:Buffer,names:WordMap)->Unit = {
   for i in 0..map_len(names) {
     if i>0 { buf_push(dst,44) }
     path(dst,map_key(names,i))
+  }
+  buf_push(dst,93)
+}
+
+// Keep old responses byte-for-byte. Public inventory omits local paths.
+pub fn input_fields(dst:Buffer,files:Inputs,locations:Bool)->Unit = {
+  if map_len(files.names)==0 { return () }
+  buf_append(dst,",\"inputs\":[")
+  for i in 0..map_len(files.names) {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,"{\"name\":")
+    quote(dst,map_key(files.names,i))
+    if locations {
+      buf_append(dst,",\"path\":")
+      path(dst,text_get(files.paths,i))
+    }
+    let pin=text_get(files.pins,i)
+    buf_append(dst,",\"sha256\":")
+    quote(dst,pin[1..65])
+    buf_append(dst,",\"executable\":")
+    buf_append(dst,if pin[0]==120 then "true" else "false")
+    buf_push(dst,125)
   }
   buf_push(dst,93)
 }
@@ -87,6 +110,7 @@ pub fn render(state:State)->Bytes = {
   quote(dst,state.status)
   buf_append(dst,",\"terminal\":")
   buf_append(dst,if terminal(state) then "true" else "false")
+  input_fields(dst,p.inputs,true)
   buf_append(dst,",\"checks\":[")
   for i in 0..map_len(p.checks) {
     if i>0 { buf_push(dst,44) }
@@ -95,7 +119,11 @@ pub fn render(state:State)->Bytes = {
     buf_append(dst,",\"sha256\":")
     quote(dst,text_get(p.pins,i))
     buf_append(dst,",\"result\":")
-    optional(dst,text_get(state.results,i))
+    let result=text_get(state.results,i)
+    if starts_with(result,0,"input:") then {
+      buf_append(dst,"\"unavailable\",\"input_mismatch\":")
+      quote(dst,result[6..result.len])
+    } else optional(dst,result)
     buf_push(dst,125)
   }
   buf_append(dst,"]}\n")

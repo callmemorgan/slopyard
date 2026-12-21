@@ -54,7 +54,7 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 
 | Verb | Remaining arguments | What it does |
 | --- | --- | --- |
-| `start` | `JOB BASE [--allow PATH]... [--check PROGRAM]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. |
+| `start` | `JOB BASE [--allow PATH]... [--check PROGRAM]... [--input NAME=/FILE]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. |
 | `checkpoint` | `[--note TEXT]` | Capture the whole quiet workspace in the recovery store and remember the last completed checkpoint. |
 | `resume` | `FROM_ATTEMPT [--rebind PROGRAM]...` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
 | `finish` | one JSON answer on stdin, or the arguments below | Record an answer, reconstruct any candidate and run its checks. |
@@ -112,7 +112,7 @@ Each successful runner command returns one `attempt.v1` JSON object followed by 
 
 Supply an absolute executable path per required check. Use an executable script outside the worker tree to specify arguments or invoke a language tool. Yard pins the program bytes at assignment and runs a matching sealed copy with no arguments in a **new restore of the exact candidate for each check**. Standard streams go to `/dev/null`. The check inherits the runner's environment with `PWD` set to the restored directory. Avoid scripts that infer resources from their own executable path. Linux can expose that path as `/dev/fd/N`.
 
-An executable missing at assignment prevents a start. A changed, missing or unlaunchable checker at execution records `unavailable`. A signal or the execution deadline (30 seconds by default) records `interrupted`. A host that forbids executable memory files cannot run these checks. The program digest does not pin the interpreter, imported code, compiler, environment or remote services. Pin those independently in the runner as needed.
+An executable missing at assignment prevents a start. A changed, missing or unlaunchable checker at execution records `unavailable`. A signal or the execution deadline (30 seconds by default) records `interrupted`. A host that forbids executable memory files cannot run these checks. The program digest covers only the checker. Use [named verification inputs](evidence.md) to record additional files such as a compiler or policy. The same `--input` pairs apply to resume, replay, undo and recheck.
 
 For [external projects](projects.md) the host can set `check_timeout_seconds`
 in the profile. The driver passes this as `YARD_CHECK_TIMEOUT_SECONDS`

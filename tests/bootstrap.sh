@@ -94,12 +94,13 @@ cat > "$tmp/check-result" <<'CHECK'
 set -eu
 test -f src/runner.slop
 test ! -e scratch.txt
-test "$(cat answer.txt)" = "checkpoint resumed"
+test "$(cat answer.txt)" = "$(cat "$YARD_INPUT_expected")"
 # Simulate a new installation while the old runner is waiting here.
 # The old process must still be able to resolve and invoke its helpers.
 mv -Tf "$YARD_BOOTSTRAP_INSTALL/next" "$YARD_BOOTSTRAP_INSTALL/yard"
 CHECK
 chmod 700 "$tmp/check-result"
+printf 'checkpoint resumed\n' > "$tmp/expected-result"
 
 isolated_path=$tmp/isolated-path
 mkdir "$isolated_path"
@@ -126,7 +127,7 @@ yard_id=$(handoff yard "$pristine_yard")
 runs=$tmp/attempts
 "$project/yard" seed "$store" "$runs" "$yard_id" > /dev/null
 "$project/yard" start "$store" "$runs" original bootstrap "$yard_id" \
-    --fixed answer.txt --check "$tmp/check-result" > /dev/null
+    --fixed answer.txt --check "$tmp/check-result" --input "expected=$tmp/expected-result" > /dev/null
 printf 'checkpoint' > "$runs/original/work/answer.txt"
 printf 'private draft\n' > "$runs/original/work/scratch.txt"
 "$project/yard" checkpoint "$store" "$runs" original --note 'append resumed' > /dev/null
@@ -147,6 +148,7 @@ rm -rf -- "$store" "$runs"
 rm -rf -- "$vault"
 vault=$pool
 mv "$tmp/check-result" "$tmp/relocated check"
+mv "$tmp/expected-result" "$tmp/relocated rules"
 "$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$slop_id" "$restored_slop"
 "$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$yard_id" "$restored_yard"
 compare_trees slop "$pristine_slop" "$restored_slop"
@@ -176,7 +178,7 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 
 # Only this explicit call binds the trusted verifier at its new location.
 "$rebuilt_yard" resume "$store" "$runs" replacement original \
-    --rebind "$tmp/relocated check" > /dev/null
+    --rebind "$tmp/relocated check" --input "expected=$tmp/relocated rules" > /dev/null
 test -f "$runs/replacement/work/scratch.txt"
 test "$(cat "$runs/replacement/work/answer.txt")" = checkpoint
 printf ' resumed\n' >> "$runs/replacement/work/answer.txt"

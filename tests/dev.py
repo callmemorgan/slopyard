@@ -21,6 +21,14 @@ class ProjectCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name) / "test mirror"
         (self.repo / "tests").mkdir(parents=True)
+        # Small toolchain substitutes. Each relocated installation moves
+        # these with its checkers, independent of the host's compiler.
+        slop = self.repo / ".toolchain/sloplang"
+        (slop / "build").mkdir(parents=True)
+        for filename in ("slop", "build/slopc", "build/cc"):
+            tool = slop / filename
+            tool.write_text(f"#!/bin/sh\n# {filename}\nexit 0\n")
+            tool.chmod(0o755)
         for name in ("dev", "yard_git.py", "yard", "yard-io", "yard-recover", "yard-run"):
             shutil.copy2(PROJECT / name, self.repo / name)
         self.runs = self.repo / ".yard-runs"
@@ -46,6 +54,9 @@ class ProjectCase(unittest.TestCase):
 
     def run_dev(self, *args):
         env = os.environ.copy()
+        env.pop("SLOP_DIR", None)
+        env.pop("SLOPC", None)
+        env["CC"] = str(self.repo / ".toolchain/sloplang/build/cc")
         if args[0] not in self.git_ops:
             env["PATH"] = ""
         return subprocess.run([sys.executable, self.repo / "dev", *args], check=False,
@@ -65,6 +76,29 @@ class ProjectCase(unittest.TestCase):
 
 
 class Development(ProjectCase):
+    def test_compiler_evidence_and_deliberate_recheck(self):
+        compiler = self.repo / ".toolchain/sloplang/build/slopc"
+        self.dev("start", "test", "source")
+        first = self.dev("finish", "test")
+        self.assertEqual([i["name"] for i in first["inputs"]], ["CC", "SLOP", "SLOPC"])
+        self.assertTrue(self.dev("evidence", "test")["match"])
+        compiler.write_text("#!/bin/sh\nexit 1\n")
+        diff = self.dev("evidence", "test", fail=True)
+        self.assertEqual(diff.returncode, 2)
+        report = json.loads(diff.stdout)
+        self.assertEqual(report["verdict"], "passed")
+        self.assertFalse(report["match"])
+        self.assertEqual([i["status"] for i in report["inputs"]], ["match", "match", "changed"])
+        self.dev("adopt", "test", fail=True)
+        self.dev("recheck", "mismatch", "test", fail=True)
+        self.assertFalse((self.runs / "mismatch").exists())
+        updated = self.dev("recheck", "fresh", "test", "--refresh-inputs")
+        self.assertEqual(updated["candidate"], first["candidate"])
+        self.assertEqual(updated["inputs"][-1]["sha256"], report["inputs"][-1]["current"])
+        self.assertTrue(self.dev("evidence", "fresh")["match"])
+        self.dev("adopt", "fresh")
+        self.assertEqual(self.dev("status", "test"), first)
+
     def test_local_checks_ignore_external_deadline(self):
         from unittest.mock import patch
 

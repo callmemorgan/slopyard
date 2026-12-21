@@ -89,6 +89,7 @@ check-inventory: all
 	$(PYTHON) tests/inspect_runner.py
 check-portable: all
 	$(PYTHON) tests/portable.py
+	$(PYTHON) tests/inputs.py
 
 # The multi-page loss drill runs outside the 30-second verifier deadline.
 check-loss: all

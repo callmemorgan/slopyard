@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ class Project:
     mirror: Path
     runner: Path
     checks: list[Path]
+    inputs: dict[str, Path]
     templates: dict[bytes, str]
     timeout: int
 
@@ -35,7 +37,7 @@ def load(filename, *, needs_checks):
     data = json.loads(config.read_text(encoding="utf-8"), object_pairs_hook=unique)
     required = {"type", "mirror", "runner", "checks"}
     if (not isinstance(data, dict) or not required <= data.keys()
-            or data.keys() - required - {"templates", "check_timeout_seconds"}
+            or data.keys() - required - {"templates", "check_timeout_seconds", "inputs"}
             or data["type"] != "yard.project.v1"):
         raise ValueError("expected yard.project.v1 with mirror, runner and checks")
 
@@ -63,9 +65,14 @@ def load(filename, *, needs_checks):
     checks = [local(value) for value in data["checks"]]
     if len(set(checks)) != len(checks):
         raise ValueError("duplicate project checker")
-    for path in [config, *checks]:
+    declared = data.get("inputs", {})
+    if not isinstance(declared, dict) or any(
+            not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,63}", key) for key in declared):
+        raise ValueError("expected inputs mapping role names to files")
+    inputs = {key: local(value) for key, value in declared.items()}
+    for path in [config, *checks, *inputs.values()]:
         if path.is_relative_to(mirror) or path.is_relative_to(runner):
-            raise ValueError("keep configuration and checkers outside the mirror and runner")
+            raise ValueError("keep configuration, checkers and inputs outside the mirror and runner")
     if needs_checks:
         for path in checks:
             if not path.is_file() or not os.access(path, os.X_OK):
@@ -77,4 +84,4 @@ def load(filename, *, needs_checks):
     seconds = data.get("check_timeout_seconds", 30)
     if type(seconds) is not int or not 1 <= seconds <= 3600:
         raise ValueError("check_timeout_seconds must be an integer from 1 to 3600")
-    return Project(mirror, runner, checks, pins, seconds)
+    return Project(mirror, runner, checks, inputs, pins, seconds)

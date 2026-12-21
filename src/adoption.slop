@@ -110,7 +110,7 @@ pub fn check_evidence(d before:Decision,proof:Evidence)->Result[Unit,Bytes] = {
 
 fn check(log:Store,runs:Bytes,d:Decision)->Result[Unit,Bytes] = {
   if d.previous=="" { return Ok() }
-  let proof=passed(runs,d.attempt)?
+  let proof=passed(runs,d.attempt,false)?
   check_evidence(d,decision(log,d.previous)?,proof)
 }
 
@@ -162,7 +162,7 @@ pub fn decide_locked()->Result[Bytes,Bytes] = {
   let expected=arg(6)
   if current.previous==expected && current.attempt==key { return Ok(render(id,current)) }
   if id!=expected { return Err("stale decision, inspect current before adopting") }
-  let proof=passed(runs,key)?
+  let proof=passed(runs,key,true)?
   if proof.base!=current.snapshot { return Err("attempt started from a different snapshot") }
   verify(store,proof.candidate)?
   install(log,Decision(proof.candidate,id,key,proof.digest))

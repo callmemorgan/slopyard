@@ -75,6 +75,7 @@ checker from a worker or incoming branch.
 | `mirror` | A dedicated Git checkout for seed and Git operations. Use the desired fetch and push destination as `origin`. |
 | `runner` | A separate, existing private directory. Use an empty directory for a new runner, or point at an initialized or restored pair. |
 | `checks` | A nonempty, ordered array of distinct executable paths outside both directories. |
+| `inputs` | Optional map from [verification roles](evidence.md) to non-secret files outside the mirror and runner. Each check receives `YARD_INPUT_NAME` for each declared name. |
 | `templates` | Optional map from exact relative `.env.example` paths to approved lowercase SHA-256 digests. |
 | `check_timeout_seconds` | Optional integer from 1 through 3600. The default is 30 per program. |
 

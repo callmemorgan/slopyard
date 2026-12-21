@@ -1,0 +1,67 @@
+// Selected files provisioned outside the candidate. The runner records
+// identities, never the files themselves. Opening a path is an active
+// operation, kept separate from parsing historical evidence.
+use history.{valid_id}
+use host.{invoke}
+
+pub type Inputs = {names:WordMap,paths:Strings,pins:Strings}
+
+pub fn inputs()->Inputs = Inputs(word_map(),strings(),strings())
+
+fn valid_name(name:Bytes)->Bool = {
+  if name=="" || name.len>64 { return false }
+  for i in 0..name.len {
+    let c=name[i]
+    if !((c>=65 && c<=90) || (c>=97 && c<=122) || (i>0 && (c==95 || (c>=48 && c<=57)))) {
+      return false
+    }
+  }
+  true
+}
+
+pub fn add_input(items:Inputs,name path pin:Bytes)->Result[Unit,Bytes] = {
+  if !valid_name(name) || map_has(items.names,name) || path=="" || path[0]!=47 ||
+     pin.len!=65 || (pin[0]!=102 && pin[0]!=120) || !valid_id(pin[1..65]) {
+    return Err("expected distinct input names, absolute paths and valid file identities")
+  }
+  let i=map_len(items.names)
+  map_put(items.names,name,i)
+  text_set(items.paths,i,path)
+  text_set(items.pins,i,pin)
+  Ok()
+}
+
+pub fn bind_input(items:Inputs,value:Bytes)->Result[Unit,Bytes] = {
+  let end=find_byte(value,0,61)
+  if end+1>=value.len || value[end+1]!=47 || !valid_name(value[0..end]) {
+    return Err("expected --input NAME=/absolute/file")
+  }
+  let name=value[0..end]
+  let path=value[end+1..value.len]
+  let reply=invoke("yard-run","input",path,"","","")?
+  if reply.len!=66 || reply[65]!=10 { return Err(join_bytes("unavailable input ",name)) }
+  add_input(items,name,path,reply[0..65])
+}
+
+// Names identify roles. Command-line order is immaterial.
+pub fn same_inputs(a b:Inputs,locations:Bool)->Bool = {
+  if map_len(a.names)!=map_len(b.names) { return false }
+  for i in 0..map_len(a.names) {
+    let name=map_key(a.names,i)
+    if !map_has(b.names,name) { return false }
+    let j=map_get(b.names,name)
+    if text_get(a.pins,i)!=text_get(b.pins,j) ||
+       (locations && text_get(a.paths,i)!=text_get(b.paths,j)) { return false }
+  }
+  true
+}
+
+pub fn require_inputs(items:Inputs)->Result[Unit,Bytes] = {
+  for i in 0..map_len(items.names) {
+    let reply=invoke("yard-run","input",text_get(items.paths,i),"","","")?
+    if reply!=join_bytes(text_get(items.pins,i),"\n") {
+      return Err(join_bytes("verification input changed or unavailable: ",map_key(items.names,i)))
+    }
+  }
+  Ok()
+}

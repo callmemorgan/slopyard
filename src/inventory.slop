@@ -11,7 +11,7 @@ pub type Objects = {store:Store,manifests:WordMap,blobs:WordMap}
 pub type Contents = {snapshots:WordMap,blobs:WordMap,bytes:usize,loose:usize,unreferenced:usize}
 
 pub type Record = {key:Bytes,raw:Bytes,digest:Bytes,base:Bytes,status:Bytes,
-                   parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes}
+                   parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes,input_fields:Bytes}
 
 pub type Inventory = {
   generation:Bytes,head:Bytes,selected:Bytes,decisions:usize,

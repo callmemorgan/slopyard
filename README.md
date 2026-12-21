@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
 - [Incremental backups](docs/incremental.md) copy missing objects into a private vault. Retry a transfer after interruption, restore any generation independently and model which objects a set of generations would retain.
 - [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
 - [Offline recovery](docs/recovery.md) exports a stopped runner and its store as a verified generation. Restore both together on a fresh machine and give a new attempt trusted checker paths with `--rebind`. The project helper also saves and restores the compiler source pinned by the adopted project.
@@ -174,7 +175,7 @@ make bootstrap
 
 This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It transfers a full backup to an incremental vault, confirms zero payload bytes on retry and removes the original test runner, store and full backup. The independent reader restores both projects directly from the pool. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier.
 
-The [compiler source snapshot ID](slop.snapshot) identifies the 419 files and their directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
+The [compiler source snapshot ID](slop.snapshot) identifies the files and directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 
 Run `make check-v1` from a checkout containing the original Yard commit to exercise its reader against new v1 saves. Run `make check-git` separately to [compare two commits with the same files](docs/git-endpoints.md#two-commits-with-one-snapshot). Neither check adds a Git dependency to recovery.
 

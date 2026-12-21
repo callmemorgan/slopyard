@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -34,7 +35,9 @@ USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner 
 ./dev checkpoint NAME [--note TEXT]
 ./dev finish NAME [ready --output PATH ... | partial | interrupted | report | infeasible]
 ./dev status | retry | clean NAME
+./dev evidence NAME                       # compare local files with saved pins
 ./dev resume | recheck NEW PREVIOUS        # rebinds the current project checks
+./dev recheck NEW PREVIOUS --refresh-inputs
 ./dev replay | undo NEW PREVIOUS
 ./dev adopt NAME
 ./dev patch [DECISION]                    # binary Git patch on stdout
@@ -232,7 +235,67 @@ def start(name, *paths):
     base = record("current")
     for program in CHECKS:
         flags.extend(["--check", program])
-    return record("start", name, "yard/" + base["id"], base["snapshot"], *flags)
+    return record("start", name, "yard/" + base["id"], base["snapshot"], *flags, *input_flags())
+
+
+def inputs():
+    if PROJECT:
+        return PROJECT.inputs
+    # Resolve compiler commands before changing to the verifier tree.
+    def tool(variable, default):
+        command = os.environ.get(variable) or str(default)
+        path = command if "/" in command else shutil.which(command)
+        if not path:
+            raise ValueError(f"cannot locate {variable}, set an absolute executable path")
+        os.environ[variable] = os.path.abspath(path)
+        return Path(os.environ[variable])
+
+    slop = Path(os.environ["SLOP_DIR"])
+    return {"SLOP": slop / "slop", "SLOPC": tool("SLOPC", slop / "build/slopc"), "CC": tool("CC", "cc")}
+
+
+def input_flags():
+    return [arg for name, path in sorted(inputs().items()) for arg in ("--input", f"{name}={path}")]
+
+
+def check_locations(task):
+    recorded = {item["name"]: item["path"] for item in task.get("inputs", [])}
+    if recorded != {name: str(path) for name, path in inputs().items()}:
+        raise SystemExit("dev: verification input locations differ, use the assigned tools or a fresh check")
+
+
+def evidence(name):
+    """Compare files declared by this installation. Never open saved paths."""
+    task = record("status", name)
+    helper = (ROOT / "yard").resolve().with_name("yard-run")
+
+    def compare(old, path, checker=False):
+        raw = subprocess.check_output([helper, "input", path]) if path is not None else b"-"
+        pin = raw[1:65].decode() if re.fullmatch(rb"[fx][0-9a-f]{64}\n", raw) else None
+        if path is None:
+            state = "removed"
+        elif not pin or (checker and not os.access(path, os.X_OK)):
+            state = "unavailable"
+        elif not old:
+            state = "unrecorded"
+        elif pin != old["sha256"] or (not checker and (raw[:1] == b"x") != old["executable"]):
+            state = "changed"
+        elif str(path) != old["program" if checker else "path"]:
+            state = "relocated"
+        else:
+            state = "match"
+        return {"status": state, "recorded": old and old["sha256"], "current": pin}
+
+    saved = task["checks"]
+    checks = [compare(saved[i] if i < len(saved) else None, CHECKS[i] if i < len(CHECKS) else None, True)
+              for i in range(max(len(saved), len(CHECKS)))]
+    recorded = {item["name"]: item for item in task.get("inputs", [])}
+    local = inputs()
+    files = [{"name": key, **compare(recorded.get(key), local.get(key))}
+             for key in sorted(recorded.keys() | local.keys())]
+    return {"type": "evidence.v1", "attempt": name, "candidate": task["candidate"],
+            "verdict": task["status"], "match": all(x["status"] == "match" for x in checks + files),
+            "checks": checks, "inputs": files}
 
 
 def trusted_checks():
@@ -245,10 +308,11 @@ def project_task(name):
     actual = [(c["program"], c["sha256"]) for c in state["checks"]]
     if actual != trusted_checks() or not state["job"].startswith("yard/"):
         raise SystemExit("dev: expected a Yard task with the current project checks")
+    check_locations(state)
     return state
 
 
-def inherited(name, *, github=False):
+def inherited(name, *, github=False, refresh=False):
     """Bind a task's checker pins, in order, to the current trusted programs.
 
     The paths may differ after the checkout moves. The digests may not, and
@@ -260,8 +324,11 @@ def inherited(name, *, github=False):
     current = trusted_checks()
     if [c["sha256"] for c in state["checks"]] != [digest for _, digest in current]:
         raise SystemExit("dev: expected a Yard task with the current project checks")
-    flags = [arg for program, _ in current for arg in ("--rebind", program)]
-    return state, flags
+    if not refresh and state.get("inputs") and set(inputs()) != {i["name"] for i in state["inputs"]}:
+        raise SystemExit("dev: input declarations changed, recheck with --refresh-inputs")
+    flag = "--check" if refresh else "--rebind"
+    flags = [arg for program, _ in current for arg in (flag, program)]
+    return state, flags + input_flags()
 
 
 def changed_paths(before, after):
@@ -379,7 +446,7 @@ def check_github(name, previous, trusted):
         raise SystemExit("dev: --trust must name the full reviewed proposal snapshot")
     source = ensure_fresh(proposal, record("current"))
     flags = [arg for program in CHECKS for arg in ("--check", program)]
-    result = record("recheck", name, previous, *flags)
+    result = record("recheck", name, previous, *flags, *input_flags())
     return {**result, "github": source}
 
 
@@ -537,13 +604,16 @@ def main(op, *args):
         return start(*args)
     if op == "inspect":
         return inspect_project(*args)
+    if op == "evidence" and len(args) == 1:
+        return evidence(*args)
     if op == "backup" and args and args[0] and not args[0].startswith("--"):
         return backup_project(*args)
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):
         return compiler(*args)
-    if op in ("resume", "recheck") and len(args) == 2:
-        _, flags = inherited(args[1])
-        return record(op, *args, *flags)
+    if (op in ("resume", "recheck") and len(args) == 2) or (
+            op == "recheck" and args[2:] == ("--refresh-inputs",)):
+        _, flags = inherited(args[1], refresh=len(args) == 3)
+        return record(op, *args[:2], *flags)
     if op == "adopt" and len(args) == 1:
         task = project_task(args[0])
         if task["job"].startswith(GITHUB_JOB):
@@ -558,6 +628,10 @@ def main(op, *args):
         return record("adopt", args[0], expected)
     if op in ("replay", "undo") and len(args) == 2:
         return derive(op, *args)
+    if args and (op == "retry" or (op == "finish" and (len(args) == 1 or args[1] == "ready"))):
+        task = record("status", args[0])
+        if task.get("inputs") and task["status"] in ("working", "checking"):
+            check_locations(task)
     if op == "finish" and len(args) == 1:
         return record("finish", args[0], "ready")
     if op == "history":
@@ -580,7 +654,8 @@ if __name__ == "__main__":
 
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
-            offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon")
+            offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
+                                  "evidence")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"
@@ -612,4 +687,6 @@ if __name__ == "__main__":
         if checking and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)
         if argv[0] == "inspect" and not (reply["complete"] and (PROJECT or reply["project"]["ready"])):
+            sys.exit(2)
+        if argv[0] == "evidence" and not reply["match"]:
             sys.exit(2)
