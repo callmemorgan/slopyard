@@ -157,11 +157,14 @@ pub fn fits(state:State)->Result[Unit,Bytes] = {
   Ok()
 }
 
-pub fn persist(state:State)->Result[Unit,Bytes] = {
+pub fn serialized(state:State)->Result[Bytes,Bytes] = {
   fits(state)?
   let data=payload(state)
-  let record=join_bytes(checksum(data)?,data)
-  let saved=invoke("yard-run","write","","","",record)?
+  Ok(join_bytes(checksum(data)?,data))
+}
+
+pub fn persist(state:State)->Result[Unit,Bytes] = {
+  let saved=invoke("yard-run","write","","","",serialized(state)?)?
   if saved!="" { return Err("unexpected write response") }
   Ok()
 }

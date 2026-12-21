@@ -39,8 +39,9 @@ plaintext scratch files, and reports contain local attempt names and IDs.
 | 2 | One JSON line. Review `ambiguous` and `required` before relying on the copy. The project helper also uses 2 for an absent compiler pin or source. |
 | 1 | No inventory on stdout. The arguments, expected generation, layout, record or object verification failed. Read stderr for the failing reference. |
 
-An attempt marker without a record could be a rejected start or a lost
-report. Both leave the same bytes. An unreferenced marker appears in
+An attempt marker without a record could be a rejected request from an
+older runner, an interrupted first write or a lost report. These leave the
+same bytes. An unreferenced marker appears in
 `ambiguous` and makes the result incomplete. A referenced missing record
 is a hard failure. So is a missing record alongside a work, check or
 restore staging directory. The runner writes the record before creating

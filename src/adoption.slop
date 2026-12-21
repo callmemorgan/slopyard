@@ -20,6 +20,8 @@ pub fn decide()->Result[Bytes,Bytes] = {
      (op=="adopt" && (argc()!=5 || !valid_alias(arg(3)) || !valid_id(arg(4)))) {
     return Err("invalid decision arguments, see yard --help")
   }
+  // A refused first seed must not reserve a runner or decision log.
+  if op=="seed" { verify(local(arg(1)),arg(3))? }
   let mut args=Vec[Bytes]()
   args.push(helper("yard-run")?)
   args.push("lock")

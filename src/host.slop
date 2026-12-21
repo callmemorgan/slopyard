@@ -1,5 +1,22 @@
 use std.process.{Status,Report,capture}
 
+pub fn read_input(limit:usize,kind:Bytes)->Result[Bytes,Bytes] = {
+  let input=open_input("-")
+  let dst=buffer()
+  let mut left=limit+1
+  while left>0 decreases left {
+    let chunk=input_chunk(input,left)
+    if chunk.len==0 {
+      if input_error(input)!=0 { return Err(join_bytes("cannot read ",kind)) }
+      return Ok(buf_take_bytes(dst))
+    }
+    buf_append(dst,chunk)
+    left=left-chunk.len
+  }
+  input_close(input)
+  Err(join_bytes(kind," input exceeds size limit"))
+}
+
 // Locate the two native helpers beside this executable, never in the
 // directory being captured. Arguments and file contents bypass the shell.
 pub fn helper(tool:Bytes)->Result[Bytes,Bytes] = {

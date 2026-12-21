@@ -125,6 +125,13 @@ The [Slop exercise](../tests/slop-attempts.sh) checks two edits to the overlap c
 
 ## Recovery rules
 
+The runner validates the base, bindings, record size and any proposed
+changes before reserving a new attempt name. A request rejected during
+planning leaves the name available. Two requests can plan concurrently.
+The runner locks the name before recording a result, issuing a workspace
+or running a check. A failure during the first write can still leave an
+[ambiguous marker](inspection.md). Never discard one on inference alone.
+
 When checkers move, [supply their new paths](recovery.md) in the saved
 order. Repeating an interrupted resume must request the same plan,
 including the paths it bound. The recorded origin remains fixed even

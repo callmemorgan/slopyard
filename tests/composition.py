@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 YARD = Path(__file__).resolve().parents[1] / "yard"
@@ -93,13 +94,21 @@ class Composition(unittest.TestCase):
         two = self.submit("two", {"timeout": "1400"})
         failed = self.submit("wrong", {"timeout": "3000"})
         self.assertEqual(failed["status"], "failed")
+        original = self.call("inspect")
         for op in ("replay", "undo"):
             error = self.call(op, "overlap", "one", "job", two["candidate"], fail=True)
             self.assertIn(b"path_hex=" + b"timeout".hex().encode(), error)
             self.call(op, "bad", "wrong", "job", self.base, fail=True)
             self.call("status", "overlap", fail=True)
+            self.assertFalse((self.runs / "overlap").exists())
+            self.assertFalse((self.runs / "bad").exists())
+            self.assertEqual(self.call("inspect"), original)
         self.assertEqual(self.call("status", "one"), one)
         self.assertEqual(self.call("current"), self.seed)
+        copied = self.call("backup", self.root / "vault", "--incremental", "--expect", original["generation"])
+        self.assertEqual(copied["generation"], original["generation"])
+        retry = self.call("replay", "overlap", "one", "job", self.base)
+        self.assertEqual(retry["candidate"], one["candidate"])
 
     def test_verifier_change_cannot_inherit_a_pass(self):
         self.submit("one", {"metrics": "on"})
@@ -144,13 +153,40 @@ class Composition(unittest.TestCase):
         edits = self.submit("upstream", {"metrics": "on"})
         local = self.submit("local", {"metrics": "different"})
         args = ("propose", "review", "incoming", self.base, self.base, edits["candidate"])
+        original = self.call("inspect")
         self.call(*args[:3], local["candidate"], *args[4:], "--allow", "metrics", fail=True)
         for flags in ((), ("--allow", ".env"), ("--allow", "../metrics"),
                       ("--allow", "timeout"), ("--check", self.check),
                       ("--allow", "metrics", "--check", self.check)):
             self.call(*args, *flags, fail=True)
         self.call("status", "review", fail=True)
+        self.assertFalse((self.runs / "review").exists())
+        self.assertEqual(self.call("inspect"), original)
         self.assertEqual(self.call("current"), self.seed)
+
+    def test_racing_proposals_can_only_issue_one_version(self):
+        first = self.submit("left", {"metrics": "changed"})
+        second = self.submit("right", {"metrics": "different"})
+
+        def receive(candidate):
+            result = subprocess.run(
+                [YARD, "propose", self.store, self.runs, "race", "incoming", self.base,
+                 self.base, candidate, "--allow", "metrics"], env={"PATH": ""}, capture_output=True, timeout=20)
+            return candidate, result
+
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            replies = list(workers.map(receive, [first["candidate"], second["candidate"]] * 4))
+        current = self.call("status", "race")
+        self.assertEqual(current["status"], "unverified")
+        self.assertIn(current["candidate"], (first["candidate"], second["candidate"]))
+        for candidate, reply in replies:
+            if candidate == current["candidate"]:
+                self.assertEqual(reply.returncode, 0, reply)
+                self.assertEqual(json.loads(reply.stdout), current)
+            else:
+                self.assertEqual((reply.returncode, reply.stdout), (1, b""))
+                self.assertIn(b"different proposal", reply.stderr)
+        self.assertTrue(self.call("inspect")["complete"])
 
     def test_restore_deleted_file_and_remove_added_subtree(self):
         names = ("metrics", "new", "new/run", "new/link", os.fsdecode(b"new/\xff"))
@@ -174,6 +210,8 @@ class Composition(unittest.TestCase):
         self.assertCountEqual(result["deletions"], first["outputs"])
         other = self.submit("extra", {"new/file": "other"}, base=both["candidate"])
         self.call("undo", "drop-other", "tree", "job", other["candidate"], fail=True)
+        self.assertFalse((self.runs / "drop-other").exists())
+        self.assertTrue(self.call("inspect")["complete"])
         self.assertEqual(self.call("status", "extra"), other)
 
 

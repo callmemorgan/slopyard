@@ -418,6 +418,26 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.action("clean", key="c"), fresh)
         self.action("recheck", "a", key="c", fail=True)
 
+    def test_refused_request_keeps_name_and_backup_available(self):
+        missing = "0" * 64
+        self.cli("seed", self.store, self.runs, missing, fail=True)
+        self.assertFalse(self.runs.exists())
+        self.action("start", "job", missing, "--fixed", "file", fail=True)
+        self.assertFalse(self.runs.exists())
+        self.cli("seed", self.store, self.runs, self.base)
+        before = self.cli("inspect", self.store, self.runs)
+        self.action("start", "job", missing, "--fixed", "file", fail=True)
+        self.start("--fixed", "a" * 65536, fail=True)
+        self.assertFalse(self.work.parent.exists())
+        self.assertEqual(self.cli("inspect", self.store, self.runs), before)
+        # Requests can exceed the pipe buffer. Raw bytes and ordering must
+        # still survive the internal handoff to the process holding the lock.
+        names = [str(i) + "x" * 180 for i in range(320)] + [os.fsdecode(b"trailing\xff")]
+        state = self.start(*(v for name in names for v in ("--allow", name)))
+        self.assertEqual(state, self.action("status"))
+        self.assertEqual(state["allowed"][:-1], names[:-1])
+        self.assertTrue(json.loads(self.cli("inspect", self.store, self.runs))["complete"])
+
     def test_runner_directories_and_cleanup(self):
         occupied = self.root / "occupied"
         occupied.mkdir()

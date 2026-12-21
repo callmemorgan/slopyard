@@ -95,7 +95,9 @@ the runner's access. Only a passed result can be adopted.
   project suites. [Relocation](recovery.md) uses `--rebind` to supply
   matching executable bytes at new paths. A change in a pinned program
   calls for a fresh check.
-- A conflict before the attempt is recorded yields no verdict. A frozen
+- A conflict before the attempt is recorded yields no verdict and leaves
+  a new attempt name available. Inspect and backup still see the same
+  runner generation. A frozen
   attempt interrupted during checks can continue with `retry`. Check
   `status` after a lost reply. The private record format for derived
   attempts is `yard-derived-v1`. Existing attempts and snapshot v1

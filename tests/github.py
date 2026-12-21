@@ -317,6 +317,9 @@ class GitHub(ProjectCase):
         self.check(proposal, fail=True)
         conflict = self.dev("github", "import", "later", "--pr", "12", fail=True)
         self.assertIn(b"overlapping change", conflict.stderr)
+        self.assertFalse((self.runs / "later").exists())
+        self.assertTrue(json.loads(subprocess.check_output(
+            [self.repo / "yard", "inspect", self.repo / ".yard", self.runs]))["complete"])
         self.assertEqual(self.dev("current")["attempt"], "local")
 
     def test_failing_submission_cannot_advance(self):

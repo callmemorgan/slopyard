@@ -1,7 +1,7 @@
-// Runner operations are serialized per attempt. The Slop entry point runs
-// again under a directory lock held across every separate host operation.
+// Runner mutations are serialized per attempt. Plan from immutable inputs,
+// then enter Slop again under the directory lock to issue or resume work.
 use std.process.{capture}
-use host.{helper,response,invoke}
+use host.{helper,response,invoke,read_input}
 use history.{valid_id}
 use receipt.{valid_alias,valid_operation}
 use store.{Store,local,verify}
@@ -9,15 +9,32 @@ use files.{restore}
 use workspace.{save_tree,inherited}
 use projection.{project,transfer}
 use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,
-             outcome,same_answer,same_plan,add_path,fits}
+             outcome,same_answer,same_plan,add_path,fits,serialized}
 use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
 
 fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
 
-pub fn runner_op(op:Bytes)->Bool = derived(op) || op=="propose" || op=="start" || op=="checkpoint" ||
-  op=="resume" || op=="recheck" || op=="retry" || op=="abandon" || op=="finish" || op=="status" || op=="clean"
+fn creates(op:Bytes)->Bool = derived(op) || op=="propose" || op=="start" || op=="resume" || op=="recheck"
+
+pub fn runner_op(op:Bytes)->Bool = creates(op) || op=="checkpoint" || op=="retry" ||
+  op=="abandon" || op=="finish" || op=="status" || op=="clean"
+
+// Freeze a complete, bounded request before reserving a name. The locked
+// process reads this internal record from its caller, never from the worker.
+// The same parser and checksum protect the stored and in-flight forms.
+pub fn begin(store:Store,runs op:Bytes,state:State)->Result[Bytes,Bytes] = {
+  let request=serialized(state)?
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-run")?)
+  args.push("lock")
+  args.push(store.path)
+  args.push(runs)
+  args.push(state.plan.key)
+  args.push(op)
+  response(capture(args,request),op)
+}
 
 pub fn run()->Result[Bytes,Bytes] = {
   if argc()<4 || arg(1)=="" || arg(2)=="" || !valid_alias(arg(3)) {
@@ -35,12 +52,10 @@ pub fn run()->Result[Bytes,Bytes] = {
     let record=invoke("yard-run","read",arg(2),arg(3),"","")?
     return Ok(render(load(record,arg(3))?))
   }
-  // An ineligible parent or binding must not reserve an ambiguous name
-  // in a recovered runner. Confirm both again under the attempt lock.
-  if op=="start" then {
-    fits(working(plan(arg(3),3)?,"",""))?
-  } else if derived(op) || op=="resume" || op=="recheck" {
-    let request=inherit(arg(2),op,3)?
+  if creates(op) {
+    let store=local(arg(1))
+    let request=prepare(store,arg(2),arg(3),op)?
+    return begin(store,arg(2),op,request)
   }
   let mut args=Vec[Bytes]()
   args.push(helper("yard-run")?)
@@ -52,7 +67,7 @@ pub fn run()->Result[Bytes,Bytes] = {
   response(capture(args,input),op)
 }
 
-type Location = {store:Store,runs:Bytes,work:Bytes,check:Bytes,recovery:Store}
+type Location = {store:Store,work:Bytes,check:Bytes,recovery:Store}
 
 fn wipe(which:Bytes)->Result[Unit,Bytes] = {
   let result=invoke("yard-run","wipe",which,"","","")?
@@ -73,13 +88,13 @@ fn pin(checks:WordMap,pins:Strings,value:Bytes)->Result[Unit,Bytes] = {
 type Programs = {paths:WordMap,pins:Strings,inputs:Inputs}
 type Parent = {source:State,suite:Programs}
 
-fn inherit(runs op:Bytes,key_at:usize)->Result[Parent,Bytes] = {
-  let previous=arg(key_at+1)
-  if !valid_alias(previous) || previous==arg(key_at) { return Err("expected a different prior attempt") }
+fn inherit(runs op:Bytes)->Result[Parent,Bytes] = {
+  let previous=arg(4)
+  if !valid_alias(previous) || previous==arg(3) { return Err("expected a different prior attempt") }
   let source=load(invoke("yard-run","read",runs,previous,"","")?,previous)?
-  let first=if derived(op) then key_at+4 else key_at+2
+  let first=if derived(op) then 7 else 5
   if derived(op) then {
-    if !valid_operation(arg(key_at+2)) || !valid_id(arg(key_at+3)) { return Err("invalid job or base ID") }
+    if !valid_operation(arg(5)) || !valid_id(arg(6)) { return Err("invalid job or base ID") }
     if source.status!="passed" { return Err("expected a passed attempt") }
   } else if op=="resume" then {
     if source.checkpoint=="" || source.status=="preparing" { return Err("no completed checkpoint") }
@@ -127,16 +142,16 @@ fn bind(p:Plan,first:usize,recheck:Bool)->Result[Programs,Bytes] = {
   Ok(Programs(paths,pins,bound))
 }
 
-fn plan(key:Bytes,key_at:usize)->Result[Plan,Bytes] = {
-  let job=arg(key_at+1)
-  let base=arg(key_at+2)
+fn plan(key:Bytes)->Result[Plan,Bytes] = {
+  let job=arg(4)
+  let base=arg(5)
   if !valid_operation(job) || !valid_id(base) { return Err("invalid job or base ID") }
   let allowed=word_map()
   let checks=word_map()
   let pins=strings()
   let files=inputs()
   let mut fixed=false
-  let mut i=key_at+3
+  let mut i=6
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     let value=arg(i+1)
@@ -155,11 +170,23 @@ fn plan(key:Bytes,key_at:usize)->Result[Plan,Bytes] = {
   Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files))
 }
 
-fn new_attempt(loc:Location,key op:Bytes)->Result[State,Bytes] = {
-  if op=="start" { return Ok(working(plan(key,4)?,"","")) }
-  let parent=inherit(loc.runs,op,4)?
+// Only immutable snapshots and the selected parent observation are
+// needed to plan an attempt. The first workspace restore and any checker
+// execution still happen under the lock, after the first durable write.
+fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
+  if op=="propose" { return propose(store,key) }
+  if op=="start" {
+    let p=plan(key)?
+    verify(store,p.base)?
+    return Ok(working(p,"",""))
+  }
+  let parent=inherit(runs,op)?
+  if op=="recheck" { return recheck(store,key,parent) }
+  if derived(op) { return derive(store,key,op,parent) }
   let source=parent.source
   let p=source.plan
+  verify(store,p.base)?
+  verify(local(join_bytes(runs,"/.checkpoints")),source.checkpoint)?
   let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,
                 parent.suite.paths,parent.suite.pins,parent.suite.inputs)
   Ok(working(next,source.checkpoint,source.recovery_note))
@@ -169,9 +196,10 @@ fn materialize(loc:Location,state:State,retry:Bool)->Result[State,Bytes] = {
   // Preparing is never a worker handoff. A retry can safely rebuild its
   // private, unissued tree after an interrupted restore.
   let p=state.plan
-  verify(loc.store,p.base)?
-  if retry then wipe("work")?
-  else persist(State(p,state.checkpoint,state.recovery_note,state.answer,"preparing","",strings()))?
+  if retry then {
+    verify(loc.store,p.base)?
+    wipe("work")?
+  } else persist(State(p,state.checkpoint,state.recovery_note,state.answer,"preparing","",strings()))?
   let resume=state.checkpoint!=""
   let id=if resume then state.checkpoint else p.base
   let restored=restore(if resume then loc.recovery else loc.store,id,loc.work)?
@@ -291,48 +319,46 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
 
 // A new check is a new observation. It cannot revise the original result
 // or draw any more bytes from the issuing workspace.
-fn recheck(loc:Location,key:Bytes)->Result[State,Bytes] = {
-  let parent=inherit(loc.runs,"recheck",4)?
+fn recheck(store:Store,key:Bytes,parent:Parent)->Result[State,Bytes] = {
   let prior=parent.source
-  verify(loc.store,prior.candidate)?
+  verify(store,prior.candidate)?
   let p=prior.plan
   let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,
                 parent.suite.paths,parent.suite.pins,parent.suite.inputs)
-  checks(loc,next,"","",prior.answer,prior.candidate)
+  Ok(State(next,"","",prior.answer,"checking",prior.candidate,strings()))
 }
 
 // Build a new attempt entirely from stored bytes. Reuse the source's
 // checker pins and grant, but carry over none of its verdicts.
-fn derive(loc:Location,key op:Bytes)->Result[State,Bytes] = {
-  let job=arg(6)
-  let base=arg(7)
-  let parent=inherit(loc.runs,op,4)?
+fn derive(store:Store,key op:Bytes,parent:Parent)->Result[State,Bytes] = {
+  let job=arg(5)
+  let base=arg(6)
   let prior=parent.source
   let p=prior.plan
   let mut names=paths(prior.answer.outputs)
   for i in 0..map_len(prior.answer.deletions) { names.push(map_key(prior.answer.deletions,i)) }
   let original=if op=="undo" then prior.candidate else p.base
   let replacement=if op=="undo" then p.base else prior.candidate
-  let change=transfer(loc.store,original,replacement,base,names)?
+  let change=transfer(store,original,replacement,base,names)?
   let next=Plan(key,job,base,p.key,"",op,false,p.allowed,
                 parent.suite.paths,parent.suite.pins,parent.suite.inputs)
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
-  checks(loc,next,"","",a,change.id)
+  Ok(State(next,"","",a,"checking",change.id,strings()))
 }
 
 // Treat an external delta as data. The runner supplies its exact grant.
 // Only a subsequent recheck can execute anything from the new snapshot.
-fn propose(loc:Location,key record:Bytes)->Result[State,Bytes] = {
-  let job=arg(5)
-  let base=arg(6)
-  let before=arg(7)
-  let after=arg(8)
+fn propose(store:Store,key:Bytes)->Result[State,Bytes] = {
+  let job=arg(4)
+  let base=arg(5)
+  let before=arg(6)
+  let after=arg(7)
   if !valid_operation(job) || !valid_id(base) || !valid_id(before) || !valid_id(after) {
     return Err("expected a job and three snapshot IDs")
   }
   let allowed=word_map()
-  let mut i=9
+  let mut i=8
   while i<argc() && arg(i)=="--allow" decreases argc()-i {
     add_path(allowed,arg(i+1))?
     i=i+2
@@ -341,19 +367,10 @@ fn propose(loc:Location,key record:Bytes)->Result[State,Bytes] = {
   let message=note(i)?
   let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs())
   let names=paths(allowed)
-  let change=transfer(loc.store,before,after,base,names)?
+  let change=transfer(store,before,after,base,names)?
   let a=Answer("ready",message,change.outputs,change.deletions)
   selected(plan,a)?
-  let proposal=State(plan,"","",a,"unverified",change.id,strings())
-  if record!="" {
-    let prior=load(record,key)?
-    if !same_plan(plan,prior.plan) || !same_answer(a,prior.answer) || prior.candidate!=change.id {
-      return Err("different proposal for existing attempt")
-    }
-    return Ok(prior)
-  }
-  persist(proposal)?
-  Ok(proposal)
+  Ok(State(plan,"","",a,"unverified",change.id,strings()))
 }
 
 // Resolve an interrupted transition without erasing the workspace or losing
@@ -375,34 +392,42 @@ fn abandon(state:State)->Result[State,Bytes] = {
   Ok(closed)
 }
 
-fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
-  let record=invoke("yard-run","read","","","","")?
-  if op=="propose" { return propose(loc,key,record) }
+// A plan can race another plan for the same name. Only the holder of
+// the attempt lock decides whether to issue, repeat or refuse it.
+fn issue(loc:Location,op key record:Bytes)->Result[State,Bytes] = {
+  let request=load(read_input(65536,"attempt")?,key)?
+  let p=request.plan
+  if op=="propose" {
+    if p.derived!="proposal" { return Err("invalid proposal request") }
+    if record=="" {
+      persist(request)?
+      return Ok(request)
+    }
+    let prior=load(record,key)?
+    if !same_plan(p,prior.plan) || !same_answer(request.answer,prior.answer) ||
+       prior.candidate!=request.candidate { return Err("different proposal for existing attempt") }
+    return Ok(prior)
+  }
   if op=="recheck" || derived(op) {
     if record!="" { return Err("attempt exists, use retry or a new key") }
-    if derived(op) { return derive(loc,key,op) }
-    return recheck(loc,key)
+    if request.status!="checking" { return Err("expected a fresh check request") }
+    return restart_checks(loc,request)
   }
-  if op=="start" || op=="resume" {
-    if record=="" { return materialize(loc,new_attempt(loc,key,op)?,false) }
-    let prior=load(record,key)?
-    if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
-    if op=="start" {
-      if !same_plan(prior.plan,plan(key,4)?) { return Err("different start for existing attempt") }
-    } else {
-      // Check the original request, but keep the exact recorded origin.
-      // The parent may have taken another checkpoint since preparation.
-      let p=prior.plan
-      if p.parent=="" || p.parent!=arg(5) { return Err("different resume for existing attempt") }
-      let parent=inherit(loc.runs,op,4)?
-      let base=parent.source.plan
-      let suite=parent.suite
-      let next=Plan(key,base.job,base.base,p.parent,p.origin,"",base.fixed,base.allowed,
-                    suite.paths,suite.pins,suite.inputs)
-      if !same_plan(p,next) { return Err("different resume for existing attempt") }
-    }
-    return materialize(loc,prior,true)
-  }
+  if request.status!="working" { return Err("expected a workspace request") }
+  if record=="" { return materialize(loc,request,false) }
+  let prior=load(record,key)?
+  if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
+  // Keep the exact recorded origin. The parent may have checkpointed
+  // again since this interrupted preparation.
+  let plan=if op=="start" then p
+           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs)
+  if !same_plan(prior.plan,plan) { return Err("different request for existing attempt") }
+  materialize(loc,prior,true)
+}
+
+fn transition(loc:Location,op key:Bytes)->Result[State,Bytes] = {
+  let record=invoke("yard-run","read","","","","")?
+  if creates(op) { return issue(loc,op,key,record) }
   let state=load(record,key)?
   if op=="abandon" { return abandon(state) }
   if op=="retry" {
@@ -439,7 +464,7 @@ pub fn locked()->Result[Bytes,Bytes] = {
   let runs=arg(3)
   let key=arg(4)
   let dir=join_bytes(join_bytes(runs,"/"),key)
-  let loc=Location(local(arg(2)),runs,join_bytes(dir,"/work"),join_bytes(dir,"/check"),
+  let loc=Location(local(arg(2)),join_bytes(dir,"/work"),join_bytes(dir,"/check"),
                    local(join_bytes(runs,"/.checkpoints")))
   Ok(render(transition(loc,arg(1),key)?))
 }
