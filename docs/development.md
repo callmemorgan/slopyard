@@ -87,8 +87,9 @@ For diagnostics, restore that ID into a new directory and run `make check`
 there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
 to repeat the original checks on the frozen bytes. Resume, recheck,
 replay and undo bind the saved checker digests to the current project
-programs. Adoption requires results from those exact paths. Imported
-proposals still require the [GitHub trust step](github.md).
+programs. Adoption requires results from those exact paths. Check a
+[direct handoff](offers.md) with `./dev check NEW NAME --trust CANDIDATE`.
+GitHub imports require the separate [GitHub trust step](github.md).
 
 The helper also records the Slop launcher, Slop compiler and C compiler
 used by the project. Use `./dev evidence NAME` to compare a result with

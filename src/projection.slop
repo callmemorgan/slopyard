@@ -58,7 +58,7 @@ pub fn sorted(in src:Vec[Bytes])->Vec[Bytes] = {
 
 // Hex encoding preserves raw filename order. The same spelling is used
 // in verified base entries and newly generated records.
-fn encoded(path:Bytes)->Bytes = {
+pub fn encoded(path:Bytes)->Bytes = {
   let b=buffer()
   hex_path(b,path)
   buf_take_bytes(b)
@@ -118,7 +118,7 @@ fn put_outputs(store:Store,root:Bytes,in outs:Vec[Bytes])->Result[Bytes,Bytes] =
 // Merge two already-ordered streams. Keep untouched records byte for byte.
 // The v1 installer checks the resulting tree, including directory parents,
 // before publishing anything. No implicit deletion or recursive grants.
-fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
+pub fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
   let dst=buffer()
   buf_append(dst,header())
   let mut i=header().len
@@ -167,7 +167,7 @@ pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Ve
 
 // Compare exact manifest lines, including mode and path. Absence is the
 // empty byte string. All three cursors only move forward through the tree.
-fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
+pub fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
   let mut i=start
   while i<data.len decreases data.len-i {
     let item=entry(data,i)

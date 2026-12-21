@@ -76,6 +76,49 @@ class ProjectCase(unittest.TestCase):
 
 
 class Development(ProjectCase):
+    def test_offer_review_and_adoption_without_git(self):
+        # Two independent installations start with a common file but
+        # different local state. No adapter or network operation is needed.
+        self.dev("start", "outgoing", "source")
+        (self.runs / "outgoing/work/source").write_text("offered\n")
+        sender = self.dev("finish", "outgoing")
+        delivery = self.dev("offer", "outgoing", "handoff")
+        files = self.repo.parent / "other-source"
+        files.mkdir()
+        (files / "source").write_text("old\n")
+        (files / "local").write_text("unrelated\n")
+        second = self.repo.parent / "second installation"
+        shutil.copytree(self.repo, second, ignore=shutil.ignore_patterns(".git", ".yard", ".yard-runs"))
+        shutil.rmtree(self.repo)
+        self.repo, self.runs = second, second / ".yard-runs"
+        base = subprocess.check_output([second / "yard", "save", second / ".yard", files]).decode().strip()
+        seed = self.dev("seed", base)
+        self.dev("receive", "wrong", "handoff", "--expect", "0"*64, fail=True)
+        self.assertFalse((self.runs / "wrong").exists())
+        incoming = self.dev("receive", "inbox", "handoff", "--expect", delivery["id"])
+        self.assertNotEqual(incoming["candidate"], sender["candidate"])
+        self.assertEqual(incoming["status"], "unverified")
+        self.assertEqual(self.dev("current"), seed)
+        review = self.dev("review", "inbox", "--restore", "preview")
+        self.assertEqual(review["offer"], delivery["id"])
+        self.assertEqual(review["candidate"], incoming["candidate"])
+        self.assertEqual(len(review["changes"]), 1)
+        preview = second.parent / "preview"
+        self.assertEqual((preview / "local").read_text(), "unrelated\n")
+        self.assertEqual((preview / "source").read_text(), "offered\n")
+        self.dev("review", "inbox", "--restore", "preview", fail=True)
+        self.dev("adopt", "inbox", fail=True)
+        self.dev("recheck", "early", "inbox", "--refresh-inputs", fail=True)
+        self.dev("check", "early", "inbox", "--trust", sender["candidate"], fail=True)
+        self.assertFalse((self.runs / "early").exists())
+        checked = self.dev("check", "verified", "inbox", "--trust", review["candidate"])
+        self.assertEqual(checked["offer"], delivery["id"])
+        self.assertTrue(self.dev("evidence", "verified")["match"])
+        self.assertEqual(self.dev("adopt", "verified")["snapshot"], review["candidate"])
+        self.dev("check", "stale", "inbox", "--trust", review["candidate"], fail=True)
+        self.assertFalse((self.runs / "stale").exists())
+        self.assertEqual(self.dev("undo", "back", "verified")["candidate"], base)
+
     def test_compiler_evidence_and_deliberate_recheck(self):
         compiler = self.repo / ".toolchain/sloplang/build/slopc"
         self.dev("start", "test", "source")

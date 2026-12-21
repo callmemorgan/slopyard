@@ -11,6 +11,7 @@ use backup.{backup,incremental,send,verify_backup,restore_runner}
 use retention.{retention}
 use private.{private_command,private_usage}
 use pack.{pack_command,pack_usage}
+use offer.{offer_command,offer_usage}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -48,6 +49,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...\n")
   buf_append(dst,private_usage())
   buf_append(dst,pack_usage())
+  buf_append(dst,offer_usage())
   buf_take_bytes(dst)
 }
 
@@ -56,6 +58,7 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
   if op=="private" { return private_command() }
+  if op=="offer" || op=="receive" { return offer_command() }
   if op=="pack" || op=="unpack" { return pack_command() }
   if decision_op(op) { return decide() }
   if op=="retention" { return retention(arg(1)) }

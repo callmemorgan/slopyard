@@ -56,6 +56,10 @@ successful case, selective undo and a conflict inside an added directory.
 
 ## Bring in an external proposal
 
+For a contribution from another Yard runner, an [offer](offers.md)
+transports the selected changes and creates a local proposal without
+importing either of the sender's snapshots.
+
 ```text
 yard propose STORE RUNS NAME JOB BASE BEFORE AFTER --allow PATH ... [--note TEXT]
 yard recheck STORE RUNS CHECKED NAME --check PROGRAM ...

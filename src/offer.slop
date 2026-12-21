@@ -1,0 +1,244 @@
+// An offer is just a set of path preconditions and replacements. Neither
+// the sender's complete tree nor any runner record is part of the file.
+use std.inspect.{read_regular}
+use std.process.{capture}
+use host.{helper,invoke,response}
+use generation.{digest}
+use history.{header,entry,record,valid_id}
+use store.{Store,local,get,put_blob,install,verify}
+use projection.{valid_path,encoded,sorted,seek,assemble}
+use receipt.{valid_alias,valid_operation}
+use attempt.{State,Plan,Answer,terminal,load,fits}
+use inputs.{inputs}
+use catalog.{decimal,child}
+use attempt_json.{quote}
+
+pub fn offer_usage()->Bytes =
+  "yard offer STORE RUNS ATTEMPT FILE [--dry-run]\nyard receive STORE RUNS NAME JOB BASE FILE --expect OFFER_ID\n"
+
+fn magic()->Bytes = "yard-offer-v1\n"
+fn limit()->usize = 64*1024*1024
+
+fn shareable(name:Bytes)->Bool = {
+  if !valid_path(name) { return false }
+  let mut pos=0
+  while pos<name.len decreases name.len+1-pos {
+    let end=find_byte(name,pos,47)
+    if name[pos..end]==".yard-runs" { return false }
+    pos=end+1
+  }
+  true
+}
+
+// A descriptor is '-' for absence, 'd -' for a directory or the exact
+// kind and content ID of a file or link, without any location.
+fn descriptor(manifest:Bytes,pos:usize,path:Bytes)->Bytes = {
+  let row=entry(manifest,pos)
+  if row.path!=path then "-" else join_bytes(join_bytes(row.kind," "),row.id)
+}
+
+fn valid(value:Bytes)->Bool = value=="-" || value=="d -" ||
+  (value.len==66 && contains("fxlp",value[0]) && value[1]==32 && valid_id(value[2..66]))
+
+fn field(dst:Buffer,value:Bytes)->Unit = {
+  buf_append(dst,value)
+  buf_push(dst,0)
+}
+
+fn read(path:Bytes,max:usize)->Result[Bytes,Bytes] = match read_regular(path,max) {
+  Ok(data) => Ok(data),
+  Err(_) => Err("expected a regular file within the 64 MiB offer limit")
+}
+
+fn add(dst:Buffer,store:Store,name before after:Bytes)->Result[Unit,Bytes] = {
+  field(dst,name)
+  field(dst,before)
+  field(dst,after)
+  if buf_size(dst)>limit() { return Err("offer too large") }
+  if after.len==66 then {
+    let id=after[2..66]
+    let bytes=read(child(child(store.path,"blobs"),id),limit()-buf_size(dst))?
+    if digest(bytes)?!=id { return Err("offer input changed") }
+    field(dst,number_text(bytes.len))
+    buf_append(dst,bytes)
+  } else field(dst,"0")
+  if buf_size(dst)>limit() { return Err("offer too large") }
+  Ok()
+}
+
+fn encode(store:Store,state:State)->Result[Bytes,Bytes] = {
+  if !terminal(state) || state.candidate=="" { return Err("offer requires a completed candidate") }
+  let a=state.answer
+  let before=get(store,"manifest",state.plan.base)?
+  let after=get(store,"manifest",state.candidate)?
+  let mut selected=Vec[Bytes]()
+  for i in 0..map_len(a.outputs) { selected.push(map_key(a.outputs,i)) }
+  for i in 0..map_len(a.deletions) { selected.push(map_key(a.deletions,i)) }
+  let names=sorted(selected)
+  let output=buffer()
+  buf_append(output,magic())
+  let mut left=header().len
+  let mut right=left
+  let mut n=0
+  for i in 0..names.len {
+    let name=names[i]
+    if !shareable(name) { return Err("reserved path in offer") }
+    let path=encoded(name)
+    left=seek(before,left,path)
+    right=seek(after,right,path)
+    let previous=descriptor(before,left,path)
+    let replacement=descriptor(after,right,path)
+    if previous!=replacement {
+      n=n+1
+      if n>1024 { return Err("more than 1024 changes in offer") }
+      add(output,store,name,previous,replacement)?
+    }
+  }
+  if n==0 { return Err("nothing changed in the selected outputs") }
+  Ok(buf_take_bytes(output))
+}
+
+fn send(store:Store,runs key path:Bytes,plan:Bool)->Result[Bytes,Bytes] = {
+  let state=load(invoke("yard-run","read",runs,key,"","")?,key)?
+  let data=encode(store,state)?
+  let id=digest(data)?
+  if invoke("yard-io","pack-check",runs,path,"","")?!="ok\n" { return Err("invalid offer destination") }
+  let op=if plan then "pack-check" else "pack-write"
+  let result=invoke("yard-io",op,store.path,path,if plan then "" else id,if plan then "" else data)?
+  if result!="ok\n" { return Err("cannot write offer") }
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"offer.v1\",\"status\":")
+  quote(dst,if plan then "planned" else "written")
+  buf_append(dst,",\"id\":")
+  quote(dst,id)
+  buf_append(dst,",\"bytes\":")
+  buf_append(dst,number_text(data.len))
+  buf_append(dst,"}\n")
+  Ok(buf_take_bytes(dst))
+}
+
+type Change = {name:Bytes,prior:Bytes,next:Bytes,body:Bytes,end:usize}
+
+fn parse(data:Bytes,pos:usize)->Result[Change,Bytes] = {
+  let mut fields=Vec[Bytes]()
+  let mut start=pos
+  for i in 0..4 {
+    let end=find_byte(data,start,0)
+    if end==data.len { return Err("truncated offer") }
+    fields.push(data[start..end])
+    start=end+1
+  }
+  let name=fields[0]
+  let before=fields[1]
+  let after=fields[2]
+  if !shareable(name) || !valid(before) || !valid(after) || before==after {
+    return Err("invalid offer entry")
+  }
+  let size=decimal(fields[3])?
+  if size>data.len-start { return Err("truncated offer data") }
+  let bytes=data[start..start+size]
+  if after.len==66 then {
+    if digest(bytes)?!=after[2..66] { return Err("wrong offer content") }
+  } else if size!=0 { return Err("unexpected offer content") }
+  Ok(Change(name,before,after,bytes,start+size))
+}
+
+// First compare *all* preconditions with the chosen local tree. In
+// particular, a conflict on the final file cannot publish earlier files
+// or reserve a task name that would block a later backup.
+fn apply(store:Store,key job base data note:Bytes,names:WordMap)->Result[Bytes,Bytes] = {
+  let local_tree=get(store,"manifest",base)?
+  let outputs=word_map()
+  let deletions=word_map()
+  let removed=word_map()
+  let mut changes=Vec[Change]()
+  let updates=buffer()
+  buf_append(updates,header())
+  let mut previous=""
+  let mut cursor=header().len
+  let mut pos=magic().len
+  while pos<data.len decreases data.len-pos {
+    if changes.len>=1024 { return Err("more than 1024 changes in offer") }
+    let change=parse(data,pos)?
+    let name=change.name
+    if compare_bytes(previous,name)!=0 { return Err("duplicate or out-of-order offer path") }
+    previous=name
+    let path=encoded(name)
+    cursor=seek(local_tree,cursor,path)
+    if descriptor(local_tree,cursor,path)!=change.prior {
+      return Err(join_bytes("overlapping change, path_hex=",path))
+    }
+    map_put(names,name,changes.len)
+    if change.next=="-" then {
+      map_put(removed,path,1)
+      map_put(deletions,name,map_len(deletions))
+    } else {
+      map_put(outputs,name,map_len(outputs))
+      record(updates,name,join_bytes(change.next,"\n"))?
+    }
+    changes.push(change)
+    pos=change.end
+  }
+  if changes.len==0 { return Err("empty offer") }
+  let after=assemble(local_tree,buf_bytes(updates),removed)?
+  let expected=digest(after)?
+  let plan=Plan(key,job,base,"","","proposal",false,names,word_map(),strings(),inputs())
+  let answer=Answer("ready",note,outputs,deletions)
+  fits(State(plan,"","",answer,"unverified",expected,strings()))?
+  for i in 0..changes.len {
+    let update=changes[i]
+    if update.next.len==66 && put_blob(store,update.body)?!=update.next[2..66] {
+      return Err("offer bytes changed during installation")
+    }
+  }
+  // The independent C decoder checks directory ancestry, link targets,
+  // file kinds and all referenced content before making a snapshot visible.
+  let id=install(store,after)?
+  if id!=expected { return Err("unexpected offer projection") }
+  verify(store,id)?
+  Ok(id)
+}
+
+fn receive(store:Store,runs key job base path expected:Bytes)->Result[Bytes,Bytes] = {
+  if !valid_operation(job) || !valid_id(base) || !valid_id(expected) { return Err(offer_usage()) }
+  let data=read(path,limit())?
+  if !starts_with(data,0,magic()) || digest(data)?!=expected { return Err("unexpected offer ID or format") }
+  let names=word_map()
+  let note=join_bytes(join_bytes("{\"type\":\"offer.v1\",\"id\":\"",expected),"\"}")
+  let candidate=apply(store,key,job,base,data,note,names)?
+  // Use the ordinary locked proposal transition. The receiver chooses
+  // the plan. No path, executable, note or job from a remote runner can
+  // become a checker or grant outside the parsed set of changed files.
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-run")?)
+  args.push("lock")
+  args.push(store.path)
+  args.push(runs)
+  args.push(key)
+  args.push("propose")
+  args.push(job)
+  args.push(base)
+  args.push(base)
+  args.push(candidate)
+  for i in 0..map_len(names) {
+    args.push("--allow")
+    args.push(map_key(names,i))
+  }
+  args.push("--note")
+  args.push(note)
+  response(capture(args,""),"receive")
+}
+
+pub fn offer_command()->Result[Bytes,Bytes] = {
+  if argc()<5 || arg(1)=="" || arg(2)=="" || !valid_alias(arg(3)) || arg(4)=="" {
+    return Err(offer_usage())
+  }
+  let store=local(arg(1))
+  if arg(0)=="offer" && (argc()==5 || (argc()==6 && arg(5)=="--dry-run")) {
+    return send(store,arg(2),arg(3),arg(4),argc()==6)
+  }
+  if arg(0)=="receive" && argc()==9 && arg(7)=="--expect" {
+    return receive(store,arg(2),arg(3),arg(4),arg(5),arg(6),arg(8))
+  }
+  Err(offer_usage())
+}

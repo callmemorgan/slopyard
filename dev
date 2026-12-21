@@ -44,6 +44,10 @@ USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner 
 ./dev resume | recheck NEW PREVIOUS        # rebinds the current project checks
 ./dev recheck NEW PREVIOUS --refresh-inputs
 ./dev replay | undo NEW PREVIOUS
+./dev offer ATTEMPT FILE [--dry-run]       # send selected changes only
+./dev receive NAME FILE --expect OFFER_ID  # data-only proposal
+./dev review NAME [--restore DEST]
+./dev check NEW NAME --trust CANDIDATE     # explicitly run local checks
 ./dev adopt NAME
 ./dev patch [DECISION]                    # binary Git patch on stdout
 ./dev verify-mirror [DECISION]
@@ -341,6 +345,48 @@ def changed_paths(before, after):
     return {json.loads(line)["path_hex"] for line in diff.splitlines()}
 
 
+def local_proposal(name):
+    task = record("status", name)
+    if task.get("derivation") != "proposal" or not re.fullmatch(r"yard/[0-9a-f]{64}", task["job"]):
+        raise SystemExit("dev: expected a local offer, use ./dev github for GitHub proposals")
+    note = json.loads(task["note"] or "null")
+    if not (isinstance(note, dict) and note.get("type") == "offer.v1"
+            and isinstance(note.get("id"), str) and re.fullmatch("[0-9a-f]{64}", note["id"])):
+        raise SystemExit("dev: missing offer identity")
+    return task, note["id"]
+
+
+def handoff_path(value):
+    if not value:
+        raise SystemExit(USAGE)
+    path = Path.cwd() / value
+    protected = [PROJECT.runner] if PROJECT else ([RESTORED] if RESTORED else [RUNS, STORE])
+    if any(path.resolve().is_relative_to(root.resolve()) for root in protected):
+        raise SystemExit("dev: keep handoff files and review copies outside the runner and store")
+    return path
+
+
+def review_offer(name, destination=None):
+    task, offer = local_proposal(name)
+    changes = yard("diff", STORE, task["base"], task["candidate"])
+    if destination is not None:
+        yard("restore", STORE, task["candidate"], handoff_path(destination))
+    return {"type": "review.v1", "offer": offer, "base": task["base"], "candidate": task["candidate"],
+            "changes": [json.loads(line) for line in changes.splitlines()]}
+
+
+def check_offer(name, previous, trusted):
+    task, offer = local_proposal(previous)
+    if trusted != task["candidate"]:
+        raise SystemExit("dev: --trust must name the reviewed local candidate")
+    active = record("current")
+    if task["base"] != active["snapshot"] or task["job"] != "yard/" + active["id"]:
+        raise SystemExit("dev: Yard advanced, receive the offer under a fresh name and review again")
+    flags = [arg for program in CHECKS for arg in ("--check", program)]
+    checked = record("recheck", name, previous, *flags, *input_flags())
+    return {**checked, "offer": offer}
+
+
 def derive(op, name, source):
     previous, flags = inherited(source, github=True)
     if previous["status"] != "passed":
@@ -629,6 +675,16 @@ def main(op, *args):
         return inspect_project(*args)
     if op == "evidence" and len(args) == 1:
         return evidence(*args)
+    if op == "offer" and len(args) in (2, 3) and args[1]:
+        return record("offer", args[0], handoff_path(args[1]), *args[2:])
+    if op == "receive" and len(args) == 4 and args[1] and args[2] == "--expect":
+        active = record("current")
+        return record("receive", args[0], "yard/" + active["id"], active["snapshot"],
+                      handoff_path(args[1]), "--expect", args[3])
+    if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
+        return review_offer(args[0], args[2] if len(args) == 3 else None)
+    if op == "check" and len(args) == 4 and args[2] == "--trust":
+        return check_offer(args[0], args[1], args[3])
     if op == "backup" and args and args[0] and not args[0].startswith("--"):
         return backup_project(*args)
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):
@@ -678,7 +734,7 @@ if __name__ == "__main__":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
-                                  "evidence", "private")
+                                  "evidence", "private", "offer", "receive", "review")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"
@@ -705,7 +761,7 @@ if __name__ == "__main__":
         raise SystemExit(f"dev: {error}") from error
     if reply is not None:
         print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
-        checking = argv[0] in ("finish", "retry", "recheck", "replay", "undo")
+        checking = argv[0] in ("finish", "retry", "recheck", "replay", "undo", "check")
         checking = checking or argv[:2] == ["github", "check"]
         if checking and reply.get("status") in ("failed", "unverified"):
             sys.exit(1)

@@ -63,6 +63,11 @@ anything. [Incoming proposals](github.md) remain inert until a separate
 `github check NEW IMPORT --trust CANDIDATE`. Imported code runs with the
 host user's access. Review the exact candidate first.
 
+For [direct handoffs](offers.md) between projects, `project_dev offer`
+exports the selected changes. The receiving project uses its own
+`receive`, `review`, `check` and `adopt` operations. No Git remote is
+involved. Approved environment templates remain local.
+
 ## Profile contract
 
 Use a local JSON object up to 64 KiB. Relative paths start at the profile's

@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Direct handoffs](docs/offers.md) send one result between independent runners without Git or a shared store. The recipient keeps unrelated edits, reviews the local candidate, then chooses whether to run checks and adopt it.
 - [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Save a [personal profile](docs/private.md#remember-the-selection-outside-the-project) once, then run `./dev private PROFILE save`. Transfer the history without a key and combine a chosen version with trusted source at restore time.
 - [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
 - [Incremental backups](docs/incremental.md) copy missing objects into a private vault. [Packs](docs/pack.md) move a small change between offline vaults with a shared base. Each installed generation restores independently.

@@ -102,6 +102,14 @@ CHECK
 chmod 700 "$tmp/check-result"
 printf 'checkpoint resumed\n' > "$tmp/expected-result"
 
+cat > "$tmp/verify-update" <<'CHECK'
+#!/bin/sh
+set -eu
+test ! -e scratch.txt
+test "$(cat answer.txt)" = "checkpoint resumed"
+CHECK
+chmod 700 "$tmp/verify-update"
+
 isolated_path=$tmp/isolated-path
 mkdir "$isolated_path"
 tools=(as cat cc cmp cp diff echo find ld ln make mkdir mktemp mv pkg-config printf rm sha256sum sh sort tar)
@@ -210,5 +218,21 @@ compare_trees completed "$tmp/expected" "$tmp/completed"
 printf 'Cross-build inspection passed.\n'
 printf 'Cross-build attempt recovery passed.\n'
 printf 'Live runner replacement passed.\n'
+
+# The new installation can send one result back to the original binary.
+# Neither Git nor a script interpreter other than the shell is on PATH.
+sent=$("$rebuilt_yard" offer "$store" "$runs" replacement "$tmp/update")
+[[ $sent =~ \"id\":\"([0-9a-f]{64})\" ]] || fail "missing offer ID"
+offer_id=${BASH_REMATCH[1]}
+peer=$tmp/peer
+peer_base=$("$project/yard" save "$peer" "$pristine_yard")
+proposal=$("$project/yard" receive "$peer" "$tmp/reviews" proposed local "$peer_base" \
+    "$tmp/update" --expect "$offer_id")
+[[ $proposal == *'"status":"unverified"'* && $proposal == *"\"candidate\":\"$candidate\""* ]] ||
+    fail "incorrect handoff after runner replacement"
+rm -- "$tmp/update"
+verified=$("$project/yard" recheck "$peer" "$tmp/reviews" reviewed proposed --check "$tmp/verify-update")
+[[ $verified == *'"status":"passed"'* ]] || fail "peer did not pass its own check"
+printf 'Independent result handoff passed.\n'
 
 printf 'Bootstrap round trip passed.\nSlop: %s\nYard: %s\n' "$slop_id" "$yard_id"

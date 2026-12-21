@@ -102,6 +102,28 @@ class ExternalProject(unittest.TestCase):
         self.git(writer, "push", "-q", "origin", "HEAD:" + ref)
         return self.head(writer)
 
+    def test_offer_with_templates_and_offline_checks(self):
+        base = self.dev("seed")
+        self.dev("start", "sender", "README")
+        (self.runner / "runs/sender/work/README").write_text("edited\n")
+        edit = self.dev("finish", "sender")
+        self.check.rename(self.tmp / "offline")
+        self.mirror.rename(self.tmp / "no mirror")
+        self.dev("offer", "sender", self.runner / "message", fail=True)
+        out = self.dev("offer", "sender", "message")
+        self.assertNotIn(b".env", (self.elsewhere / "message").read_bytes())
+        self.dev("receive", "news", "message", "--expect", out["id"])
+        self.dev("review", "news", "--restore", self.runner / "review", fail=True)
+        review = self.dev("review", "news", "--restore", "review")
+        self.assertEqual((review["candidate"], review["base"]), (edit["candidate"], base["snapshot"]))
+        self.assertEqual((self.elsewhere / "review/nested/.env.example").read_bytes(), NESTED)
+        self.dev("check", "verify", "news", "--trust", review["candidate"], fail=True)
+        self.assertFalse((self.runner / "runs/verify").exists())
+        (self.tmp / "offline").rename(self.check)
+        checked = self.dev("check", "verify", "news", "--trust", review["candidate"])
+        self.assertEqual(self.dev("adopt", "verify")["snapshot"], checked["candidate"])
+        self.assertTrue(self.dev("inspect")["complete"])
+
     def test_local_loop_review_publish_backup_and_restore(self):
         seed, runs = self.dev("seed"), self.runner / "runs"
         self.assertTrue((self.runner / "store").is_dir())
