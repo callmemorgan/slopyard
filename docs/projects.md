@@ -90,6 +90,10 @@ adoption. Programs and their subprocesses run on the host without a sandbox.
 
 ## Templates are explicit inputs
 
+For the actual configuration use a separate [personal profile](private.md#remember-the-selection-outside-the-project).
+Use `project_dev private PROFILE save` to version its selected files.
+Neither the public profile nor the task assignment needs the private ID.
+
 A name ending in `.example` says nothing about whether the bytes are safe
 to share. Review the committed file first. Compute the digest of its
 **raw Git bytes**, bypassing filters and line-ending conversion.

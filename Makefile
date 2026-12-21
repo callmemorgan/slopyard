@@ -82,6 +82,7 @@ check-private: all
 	@command -v age >/dev/null && command -v age-keygen >/dev/null || { echo 'Install age and age-keygen for check-private.' >&2; exit 1; }
 	$(PYTHON) tests/private.py
 	$(PYTHON) tests/github.py GitHub.test_private_version_is_absent_from_publication_and_runner_backups
+	$(PYTHON) tests/projects.py ExternalProject.test_private_profile_offline_compose_and_source_rollback
 
 check-agents: check-runner check-transfers
 check-runner: all

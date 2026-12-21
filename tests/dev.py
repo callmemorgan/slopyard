@@ -29,7 +29,7 @@ class ProjectCase(unittest.TestCase):
             tool = slop / filename
             tool.write_text(f"#!/bin/sh\n# {filename}\nexit 0\n")
             tool.chmod(0o755)
-        for name in ("dev", "yard_git.py", "yard", "yard-io", "yard-recover", "yard-run"):
+        for name in ("dev", "yard_git.py", "yard_private.py", "yard", "yard-io", "yard-recover", "yard-run"):
             shutil.copy2(PROJECT / name, self.repo / name)
         self.runs = self.repo / ".yard-runs"
         self.checks = [self.repo / "tests" / name for name in ("check-snapshots", "check-agents")]

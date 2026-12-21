@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from private import AGE, KEYGEN, MARK, SECRET, fixture_key
+
 PROJECT = Path(__file__).resolve().parents[1]
 GIT_OPS = frozenset(("seed", "github", "patch", "verify-mirror", "adopt"))
 README, MODULE, EXAMPLE, NESTED = b"hello\n", b"module\n", b"KEY=\n", b"NESTED=\n"
@@ -302,6 +304,70 @@ class ExternalProject(unittest.TestCase):
         self.assertTrue(self.dev("inspect")["complete"])
         self.dev("start", "missing", "README", fail=True)
         self.assertFalse((self.runner / "runs/missing").exists())
+
+    @unittest.skipUnless(AGE and KEYGEN, "install age to exercise personal profiles")
+    def test_private_profile_offline_compose_and_source_rollback(self):
+        private = self.tmp / "conf/personal.json"
+        key = self.tmp / "device"
+        (self.tmp / "recipients").write_bytes(fixture_key(key))
+        disposable = self.mirror / ".env.local"
+        disposable.write_bytes(SECRET)
+        settings = {"type": "yard.private.v1", "vault": "../personal", "root": "../mirror",
+                    "recipients": "../recipients", "identity": "../device", "files": [disposable.name],
+                    "age": AGE}
+        private.write_text(json.dumps(settings))
+
+        def personal(*args, **kwargs):
+            return self.dev("private", private, *args, **kwargs)
+
+        seed = self.dev("seed")
+        first = personal("save", "--expect", "empty")["version"]
+        self.dev("start", "docs", "README")
+        work = self.runner / "runs/docs/work"
+        self.assertFalse((work / disposable.name).exists())
+        (work / "README").write_text("a public change\n")
+        self.dev("finish", "docs")
+        adopted = self.dev("adopt", "docs")
+        disposable.write_text("SYNTHETIC=changed\n")
+        second = personal("save", "--expect", first)["version"]
+        personal("save", "--expect", first, fail=True)
+        self.assertEqual(personal("history")["versions"], [second, first])
+        self.assertTrue(personal("verify", second, "--decrypt")["decrypted"])
+        assembled = personal("restore", first, "view", "--with-current")
+        self.assertEqual(assembled["snapshot"], adopted["snapshot"])
+        self.assertEqual((self.elsewhere / "view" / disposable.name).read_bytes(), SECRET)
+        self.assertEqual((self.elsewhere / "view/README").read_text(), "a public change\n")
+        self.dev("undo", "back", "docs")
+        self.assertEqual(self.dev("adopt", "back")["snapshot"], seed["snapshot"])
+        self.assertEqual(personal("current")["version"], second)
+        self.assertEqual(disposable.read_text(), "SYNTHETIC=changed\n")
+        personal("restore", first, self.runner / "copy", fail=True)
+        personal("transfer", second, self.mirror / "leak", fail=True)
+        self.assertFalse((self.mirror / "leak").exists())
+        personal("transfer", second, "replica")
+        self.assertTrue((self.elsewhere / "replica" / MARK).is_dir())
+        self.mirror.rename(self.tmp / "offline")
+        self.check.unlink()
+        key.unlink()
+        private.write_text(json.dumps({"type": "yard.private.v1", "vault": "../elsewhere/replica"}))
+        self.assertFalse(personal("verify", second)["decrypted"])
+        self.assertEqual(personal("current")["version"], second)
+        personal("restore", first, "missing", fail=True)
+
+    def test_private_profile_validation_without_any_local_keys(self):
+        path = self.tmp / "conf/personal.json"
+        good = {"type": "yard.private.v1", "vault": "../personal", "root": "../mirror",
+                "recipients": "../recipients", "age": "/bin/true", "files": [".env"]}
+        for changes in ({"files": []}, {"files": ".env"}, {"files": [".env"] * 2}, {"unknown": 1},
+                        {"vault": "../mirror/vault"}, {"vault": "../runner/vault"},
+                        {"age": "../mirror/tool"}, {"identity": "../runner/secret"},
+                        {"recipients": "../mirror/keys"}, {"identity": "../personal/keys"}):
+            path.write_text(json.dumps({**good, **changes}))
+            self.dev("private", path, "save", fail=True)
+            self.assertFalse((self.tmp / "personal").exists())
+        path.write_text('{"type":"yard.private.v1","vault":"../personal","vault":"../other"}')
+        self.dev("private", path, "save", fail=True)
+        self.assertFalse((self.tmp / "other").exists())
 
     def test_checker_deadline_and_offline_recovery(self):
         self.write_config(self.config, check_timeout_seconds=1)

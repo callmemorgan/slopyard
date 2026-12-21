@@ -8,7 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
-- [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Transfer the history without a key and combine a chosen version with a trusted source snapshot at restore time.
+- [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Save a [personal profile](docs/private.md#remember-the-selection-outside-the-project) once, then run `./dev private PROFILE save`. Transfer the history without a key and combine a chosen version with trusted source at restore time.
 - [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
 - [Incremental backups](docs/incremental.md) copy missing objects into a private vault. Retry a transfer after interruption, restore any generation independently and model which objects a set of generations would retain.
 - [Hosting another project](docs/projects.md) separates its Git mirror, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.

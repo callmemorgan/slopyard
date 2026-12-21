@@ -30,6 +30,11 @@ USAGE = """./dev --project CONFIG OPERATION ...      # external project, runner 
 ./dev current | history [DECISION]
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
 ./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]
+./dev private PROFILE save [--expect empty|VERSION]
+./dev private PROFILE current | history
+./dev private PROFILE verify VERSION [--decrypt]
+./dev private PROFILE transfer VERSION DEST_VAULT
+./dev private PROFILE restore VERSION DEST [--with-current]
 ./dev start NAME PATH...                  # fixed outputs
 ./dev start NAME --allow PATH [--allow PATH ...]
 ./dev checkpoint NAME [--note TEXT]
@@ -584,6 +589,24 @@ def main(op, *args):
         os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
     if op == "github":
         return github(args)
+    if op == "private" and len(args) >= 2:
+        import yard_private
+
+        profile, action, *rest = args
+        combine = action == "restore" and len(rest) == 3 and rest[-1] == "--with-current"
+        roots = [ROOT, STORE, RUNS]
+        if PROJECT:
+            roots.extend([PROJECT.mirror, PROJECT.runner])
+        elif RESTORED:
+            roots.append(RESTORED)
+        flags = yard_private.arguments(profile, action, rest[:-1] if combine else rest, roots)
+        if combine:
+            snapshot = record("current")["snapshot"]
+            flags.extend(["--with", STORE, snapshot])
+        result = json.loads(yard("private", *flags))
+        if combine:
+            result["snapshot"] = snapshot
+        return result
     if op == "patch" and len(args) <= 1:
         _, patch = mirror(op, *args)
         sys.stdout.buffer.write(patch)
@@ -655,7 +678,7 @@ if __name__ == "__main__":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
-                                  "evidence")
+                                  "evidence", "private")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"

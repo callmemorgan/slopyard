@@ -71,6 +71,59 @@ of that version. Earlier versions remain available.
   Use native age keys. A recipients file lists public keys, one per line.
   Every listed recipient can decrypt the new version.
 
+## Remember the selection outside the project
+
+The optional Python helper can keep the approved file set, vault and
+local key locations in a personal profile. Continuing the example above,
+run from a Yard checkout and keep the profile outside the checkout.
+
+```sh
+cat > "$site/personal.json" <<JSON
+{
+  "type": "yard.private.v1",
+  "vault": "personal",
+  "root": "app",
+  "files": [".env"],
+  "age": "$age_bin",
+  "recipients": "recipients",
+  "identity": "device.key"
+}
+JSON
+personal() { ./dev private "$site/personal.json" "$@"; }
+personal current
+personal history
+personal verify "$first" --decrypt
+```
+
+After editing a selected file, `personal save` records a new version.
+Use `personal save --expect VERSION` to guard a particular update.
+An agent can keep using the same approved selection without a list of
+command-line paths. Ordinary tasks receive no private files.
+
+| Operation | Additional profile fields beyond `type` and `vault` |
+| --- | --- |
+| `current`, `history`, `verify VERSION`, `transfer VERSION DEST` | None |
+| `save [--expect empty or VERSION]` | `root`, `files`, `age`, `recipients` |
+| `verify VERSION --decrypt`, `restore VERSION DEST [--with-current]` | `age`, `identity` |
+
+All settings are local and trusted. The file is a JSON object up to
+64 KiB. Use literal paths, with each entry in `files` relative to
+`root` and all other relative settings anchored at the profile's directory.
+Explicit command-line destinations are relative to the caller. Keep the
+profile, age installation, keys, vault and restored views outside the
+project, source and runner trees. Never accept these settings from a
+candidate. A device that only carries encrypted history can use a
+two-field profile and hold no key.
+
+For a [configured project](projects.md), use
+`./dev --project CONFIG private PROFILE restore VERSION DEST --with-current`
+to combine a private version with the currently adopted source. The
+response includes the selected public snapshot ID. The project never
+records the private ID. You can also use `--runner DIR` to take the source
+from a recovered runner. Omit `--with-current` to restore configuration
+alone. No command changes an existing work tree or selects a different
+source revision.
+
 ## Move encrypted history
 
 ```sh
