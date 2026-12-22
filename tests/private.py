@@ -136,6 +136,116 @@ class Private(unittest.TestCase):
         self.private("restore", a, old, *self.decrypt, vault=target)
         self.assertEqual(fingerprint(old), {Path(".env"): SECRET, Path(NESTED): b"abc\0\xff\n"})
 
+    def test_change_recipients_and_split_one_version_without_a_source_tree(self):
+        before = self.cli("inspect", self.store, self.runs)
+        initial = self.save()["version"]
+        payload = bytes(range(256)) * 1800
+        (self.tree / ".env").write_bytes(payload)
+        old = self.save(initial)["version"]
+        known = fingerprint(self.vault)
+        shutil.rmtree(self.tree)
+        self.recipients.write_bytes(self.friend)
+        options = (*self.decrypt, "--recipients", self.recipients, "--check-identity", self.other)
+        rotated = self.private("rekey", old, *options)
+        self.assertEqual((rotated["status"], rotated["count"], rotated["access_checked"]), ("rekeyed", 3, True))
+        current = rotated["version"]
+        self.assertEqual(self.private("history")["versions"], [current, old, initial])
+        self.assertTrue(self.blob(current).read_bytes().startswith(b"yard-private-v1\n" + old.encode() + b"\n"))
+        for path, data in known.items():
+            if path.name != "state":
+                self.assertEqual((self.vault / path).read_bytes(), data)
+        self.private("verify", current, *self.decrypt, fail=True)
+        self.assertTrue(self.private("verify", old, *self.decrypt)["decrypted"])
+        new_key = ("--age", AGE, "--identity", self.other)
+        self.private("verify", old, *new_key, fail=True)
+        self.private("restore", current, self.site / "large", *new_key)
+        self.assertEqual((self.site / "large/.env").read_bytes(), payload)
+
+        standalone = self.site / "independent"
+        first = self.private("export", initial, standalone, *options)
+        self.assertEqual((first["status"], first["count"], first["access_checked"]), ("exported", 1, True))
+        version = first["version"]
+        self.assertEqual(self.private("history", vault=standalone)["versions"], [version])
+        self.assertEqual(self.private("current")["version"], current)
+        files = fingerprint(standalone)
+        self.assertEqual(set(files), {Path(MARK, "state"), Path(MARK, "blobs", version)})
+        self.assertTrue(self.blob(version, standalone).read_bytes().startswith(b"yard-private-v1\n-\nage-encryption"))
+        for item in (initial.encode(), old.encode(), current.encode(), SECRET, NESTED.encode(), self.friend):
+            self.assertNotIn(item, b"".join(files.values()))
+        self.assertEqual(before, self.cli("inspect", self.store, self.runs))
+        self.private("transfer", current, standalone, fail=True)
+        self.assertEqual(fingerprint(standalone), files)
+        self.key.unlink()
+        shutil.rmtree(self.vault)
+        self.private("restore", version, self.site / "first", *new_key, vault=standalone)
+        self.assertEqual(fingerprint(self.site / "first"), {Path(".env"): SECRET, Path(NESTED): b"abc\0\xff\n"})
+
+    def test_invalid_recipient_change_cannot_advance_or_publish(self):
+        original = self.save()["version"]
+        current = self.save(original)["version"]
+        baseline = fingerprint(self.vault)
+        self.recipients.write_bytes(self.friend)
+        args = (*self.decrypt, "--recipients", self.recipients)
+        dest = self.site / "new"
+        for options in [
+            self.decrypt, self.encrypt, (*args, "--check-identity", self.key),
+            (*args, "--check-identity", "relative"), (*args, "--identity", self.other),
+            ("--age", AGE, "--identity", self.other, "--recipients", self.recipients),
+        ]:
+            self.private("rekey", current, *options, fail=True)
+            self.private("export", current, dest, *options, fail=True)
+            self.assertEqual(fingerprint(self.vault), baseline)
+            self.assertFalse(dest.exists())
+        self.private("rekey", original, *args, fail=True)
+        self.recipients.write_bytes(b"bad recipient\n")
+        self.private("rekey", current, *args, fail=True)
+        self.private("export", current, dest, *args, fail=True)
+        self.recipients.write_bytes(self.friend)
+        existing = self.site / "empty"
+        existing.mkdir()
+        symlink = self.site / "link"
+        symlink.symlink_to(self.site)
+        for path in (existing, self.vault, self.vault / "nested", self.runs / "leak", self.store / "leak",
+                     symlink / "vault"):
+            self.private("export", current, path, *args, fail=True)
+        self.assertFalse(list(existing.iterdir()))
+        self.assertEqual(fingerprint(self.vault), baseline)
+        self.assertFalse(list(self.site.glob(".yard-restore-*")))
+        self.assertFalse(self.private("export", current, dest, *args)["access_checked"])
+
+    def test_only_one_recipient_change_or_export_can_win(self):
+        initial = self.save()["version"]
+        self.recipients.write_bytes(self.friend)
+        dest = self.site / "new"
+        for operation in [("rekey", self.vault, initial), ("export", self.vault, initial, dest)]:
+            command = [YARD, "private", *operation, *self.decrypt, "--recipients", self.recipients,
+                       "--check-identity", self.other]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                attempts = list(pool.map(lambda _: subprocess.run(command, capture_output=True, timeout=20,
+                                                                  env={"PATH": ""}), range(4)))
+            self.assertEqual(sorted(item.returncode for item in attempts), [0, 1, 1, 1])
+            self.assertTrue(all(not item.stdout for item in attempts if item.returncode))
+            record = next(json.loads(item.stdout) for item in attempts if not item.returncode)
+            self.assertEqual(self.private("current", vault=self.vault if operation[0] == "rekey" else dest)["version"],
+                             record["version"])
+        self.assertEqual(self.private("history", vault=dest)["count"], 1)
+        self.assertFalse(list(self.site.glob(".yard-restore-*")))
+
+    def test_export_a_trusted_version_with_lost_pointer_and_ancestor(self):
+        original = self.save()["version"]
+        latest = self.save(original)["version"]
+        self.blob(original).unlink()
+        (self.vault / MARK / "state").unlink()
+        self.recipients.write_bytes(self.friend)
+        args = (*self.decrypt, "--recipients", self.recipients, "--check-identity", self.other)
+        self.private("rekey", latest, *args, fail=True)
+        dest = self.site / "salvaged"
+        recovered = self.private("export", latest, dest, *args)
+        self.assertEqual(recovered["count"], 1)
+        self.private("restore", recovered["version"], self.site / "view", "--age", AGE,
+                     "--identity", self.other, vault=dest)
+        self.assertEqual((self.site / "view/.env").read_bytes(), SECRET)
+
     def test_wrong_key_corrupt_ancestor_and_no_overwrite(self):
         a = self.save()["version"]
         b = self.save(a)["version"]
@@ -244,6 +354,7 @@ class Private(unittest.TestCase):
             name = sha(data)
             self.blob(name).write_bytes(data)
             self.private("restore", name, where, *self.decrypt, fail=True)
+            self.private("export", name, where, *self.decrypt, "--recipients", self.recipients, fail=True)
             self.assertFalse(where.exists())
             self.assertFalse(list(self.site.glob(".yard-restore-*")))
 

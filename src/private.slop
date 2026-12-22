@@ -18,6 +18,8 @@ pub fn private_usage()->Bytes = {
   buf_append(dst,"yard private verify VAULT VERSION [--identity FILE --age PROGRAM]\n")
   buf_append(dst,"yard private restore VAULT VERSION DEST --identity FILE --age PROGRAM [--with STORE SNAPSHOT]\n")
   buf_append(dst,"yard private transfer VAULT VERSION DEST_VAULT\n")
+  buf_append(dst,"yard private rekey VAULT CURRENT --identity FILE --recipients FILE --age PROGRAM [--check-identity FILE]\n")
+  buf_append(dst,"yard private export VAULT VERSION NEW_VAULT --identity FILE --recipients FILE --age PROGRAM [--check-identity FILE]\n")
   buf_take_bytes(dst)
 }
 
@@ -100,6 +102,9 @@ fn receipt(status id:Bytes,ids:WordMap,decrypted:Bool,copied:usize)->Bytes = {
     buf_push(dst,93)
   }
   if status=="verified" { buf_append(dst,if decrypted then ",\"decrypted\":true" else ",\"decrypted\":false") }
+  if status=="rekeyed" || status=="exported" {
+    buf_append(dst,if decrypted then ",\"access_checked\":true" else ",\"access_checked\":false")
+  }
   if status=="transferred" {
     buf_append(dst,",\"added\":")
     buf_append(dst,number_text(copied))
@@ -108,12 +113,16 @@ fn receipt(status id:Bytes,ids:WordMap,decrypted:Bool,copied:usize)->Bytes = {
   buf_take_bytes(dst)
 }
 
-type Options = {age:Bytes,key:Bytes,expected:Bytes,store:Bytes,snapshot:Bytes,files:WordMap}
+type Options = {age:Bytes,identity:Bytes,recipients:Bytes,confirm:Bytes,expected:Bytes,
+                store:Bytes,snapshot:Bytes,files:WordMap}
 
 fn options(op:Bytes,first:usize)->Result[Options,Bytes] = {
   let files=word_map()
   let mut age=""
-  let mut key=""
+  let rotate=op=="rekey" || op=="export"
+  let mut identity=""
+  let mut recipients=""
+  let mut confirm=""
   let mut expected=""
   let mut store=""
   let mut snapshot=""
@@ -124,8 +133,9 @@ fn options(op:Bytes,first:usize)->Result[Options,Bytes] = {
     let value=arg(i+1)
     if flag=="--age" && age=="" then { age=value }
     else if op=="save" && flag=="--file" && !map_has(files,value) then map_put(files,value,1)
-    else if op=="save" && flag=="--recipients" && key=="" then { key=value }
-    else if op!="save" && flag=="--identity" && key=="" then { key=value }
+    else if (op=="save" || rotate) && flag=="--recipients" && recipients=="" then { recipients=value }
+    else if op!="save" && flag=="--identity" && identity=="" then { identity=value }
+    else if rotate && flag=="--check-identity" && confirm=="" then { confirm=value }
     else if op=="save" && flag=="--expect" && expected=="" && (value=="empty" || valid_id(value)) then {
       expected=if value=="empty" then "-" else value
     } else if op=="restore" && flag=="--with" && store=="" && i+2<argc() && valid_id(arg(i+2)) then {
@@ -135,11 +145,29 @@ fn options(op:Bytes,first:usize)->Result[Options,Bytes] = {
     } else { return Err(private_usage()) }
     i=i+2
   }
-  if age=="" || age[0]!=47 || key=="" || key[0]!=47 {
-    return Err("supply absolute paths for age and its recipients or identity file")
+  if age=="" || age[0]!=47 || (op!="save" && (identity=="" || identity[0]!=47)) ||
+     ((op=="save" || rotate) && (recipients=="" || recipients[0]!=47)) || (confirm!="" && confirm[0]!=47) {
+    return Err("supply absolute paths for age and required key files")
   }
   if op=="save" && (map_len(files)==0 || map_len(files)>64) { return Err("select 1 to 64 private files with --file") }
-  Ok(Options(age,key,expected,store,snapshot,files))
+  Ok(Options(age,identity,recipients,confirm,expected,store,snapshot,files))
+}
+
+fn envelope(parent cipher:Bytes)->Result[Bytes,Bytes] = {
+  if !starts_with(cipher,0,"age-encryption.org/v1\n") { return Err("invalid age output") }
+  let data=join_bytes(join_bytes(magic(),parent),join_bytes("\n",cipher))
+  if data.len>1048576 { return Err("private version too large") }
+  Ok(data)
+}
+
+fn append_version(vault parent data:Bytes,ids:WordMap)->Result[Bytes,Bytes] = {
+  let store=storage(vault)
+  let id=put_blob(store,data)?
+  let saved=version(store,id)?
+  if saved.raw!=data { return Err("private version changed during save") }
+  select(vault,parent,id)?
+  map_put(ids,id,map_len(ids))
+  Ok(id)
 }
 
 fn save(vault root:Bytes,opts:Options)->Result[Bytes,Bytes] = {
@@ -154,18 +182,12 @@ fn save(vault root:Bytes,opts:Options)->Result[Bytes,Bytes] = {
   args.push(helper("yard-io")?)
   args.push("private-seal")
   args.push(opts.age)
-  args.push(opts.key)
+  args.push(opts.recipients)
   args.push(parent)
   args.push(root)
   for i in 0..names.len { args.push(names[i]) }
   let cipher=response(capture_for(args,"",30000),"private encryption")?
-  if !starts_with(cipher,0,"age-encryption.org/v1\n") { return Err("invalid age output") }
-  let data=join_bytes(join_bytes(magic(),parent),join_bytes("\n",cipher))
-  let id=put_blob(store,data)?
-  let saved=version(store,id)?
-  if saved.raw!=data { return Err("private version changed during save") }
-  select(vault,parent,id)?
-  map_put(ids,id,map_len(ids))
+  let id=append_version(vault,parent,envelope(parent,cipher)?,ids)?
   Ok(receipt("saved",id,ids,false,0))
 }
 
@@ -175,7 +197,7 @@ fn open_version(vault id dest:Bytes,opts:Options)->Result[Unit,Bytes] = {
   args.push(helper("yard-io")?)
   args.push("private-open")
   args.push(opts.age)
-  args.push(opts.key)
+  args.push(opts.identity)
   args.push(v.previous)
   args.push(vault)
   if dest!="" {
@@ -188,6 +210,41 @@ fn open_version(vault id dest:Bytes,opts:Options)->Result[Unit,Bytes] = {
   let result=response(capture_for(args,v.cipher,30000),"private recovery")?
   if result!="ok\n" { return Err("invalid private recovery response") }
   Ok()
+}
+
+// Re-encrypt the authenticated file set without reading a workspace.
+// Updating a history requires its exact tip. A new audience can receive
+// an independent root with no earlier ciphertext or predecessor IDs.
+fn rotate(vault id dest:Bytes,opts:Options)->Result[Bytes,Bytes] = {
+  let source=storage(vault)
+  let append=dest==""
+  if append && head(vault,"")?!=id { return Err("stale private version") }
+  let ids=if append then chain(source,id)? else word_map()
+  let v=version(source,id)?
+  let parent=if append then id else "-"
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-io")?)
+  args.push("private-reseal")
+  args.push(opts.age)
+  args.push(opts.identity)
+  args.push(v.previous)
+  args.push(vault)
+  args.push(opts.recipients)
+  args.push(parent)
+  if opts.confirm!="" { args.push(opts.confirm) }
+  let cipher=response(capture_for(args,v.cipher,60000),"private recipient change")?
+  let data=envelope(parent,cipher)?
+  if append {
+    let next=append_version(vault,id,data,ids)?
+    return Ok(receipt("rekeyed",next,ids,opts.confirm!="",0))
+  }
+  let next=digest(data)?
+  let result=invoke("yard-io","private-export",vault,trim_slashes(dest),next,data)?
+  if result!="ok\n" || head(dest,"")?!=next || version(storage(dest),next)?.raw!=data {
+    return Err("private export could not be confirmed")
+  }
+  map_put(ids,next,0)
+  Ok(receipt("exported",next,ids,opts.confirm!="",0))
 }
 
 // Transfer is a fast-forward of one private history. A previous recipient
@@ -232,6 +289,8 @@ pub fn private_command()->Result[Bytes,Bytes] = {
   }
   if argc()<4 || !valid_id(arg(3)) { return Err(private_usage()) }
   let id=arg(3)
+  if op=="rekey" { return rotate(vault,id,"",options(op,4)?) }
+  if op=="export" && argc()>5 && arg(4)!="" { return rotate(vault,id,arg(4),options(op,5)?) }
   // A trusted ID is sufficient for recovery. A lost pointer or an older
   // damaged file must not strand an independent encrypted configuration.
   if op=="restore" && argc()>5 && arg(4)!="" {

@@ -370,7 +370,24 @@ class ExternalProject(unittest.TestCase):
         self.assertTrue((self.elsewhere / "replica" / MARK).is_dir())
         self.mirror.rename(self.tmp / "offline")
         self.check.unlink()
+        before = self.dev("inspect")
+        new = self.tmp / "new-device"
+        (self.tmp / "recipients").write_bytes(fixture_key(new))
+        private.write_text(json.dumps({**settings, "check_identity": "../new-device"}))
+        personal("export", first, self.runner / "leak", fail=True)
+        export = personal("export", first, "independent")
+        current = personal("rekey", second)
+        self.assertTrue(export["access_checked"] and current["access_checked"])
+        self.assertEqual(export["count"], 1)
+        self.assertEqual(current["count"], 3)
+        self.assertEqual(before, self.dev("inspect"))
         key.unlink()
+        private.write_text(json.dumps({**settings, "identity": "../new-device"}))
+        personal("restore", current["version"], "new-view", "--with-current")
+        self.assertEqual((self.elsewhere / "new-view" / disposable.name).read_text(), "SYNTHETIC=changed\n")
+        private.write_text(json.dumps({**settings, "identity": "../new-device", "vault": "../elsewhere/independent"}))
+        personal("restore", export["version"], "old-view")
+        self.assertEqual((self.elsewhere / "old-view" / disposable.name).read_bytes(), SECRET)
         private.write_text(json.dumps({"type": "yard.private.v1", "vault": "../elsewhere/replica"}))
         self.assertFalse(personal("verify", second)["decrypted"])
         self.assertEqual(personal("current")["version"], second)
@@ -383,6 +400,7 @@ class ExternalProject(unittest.TestCase):
         for changes in ({"files": []}, {"files": ".env"}, {"files": [".env"] * 2}, {"unknown": 1},
                         {"vault": "../mirror/vault"}, {"vault": "../runner/vault"},
                         {"age": "../mirror/tool"}, {"identity": "../runner/secret"},
+                        {"check_identity": "../runner/secret"}, {"check_identity": "../mirror/secret"},
                         {"recipients": "../mirror/keys"}, {"identity": "../personal/keys"}):
             path.write_text(json.dumps({**good, **changes}))
             self.dev("private", path, "save", fail=True)

@@ -22,7 +22,7 @@ def arguments(filename, op, args, protected):
     if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
         raise ValueError("expected a private profile up to 64 KiB")
     data = json.loads(profile.read_text(encoding="utf-8"), object_pairs_hook=unique)
-    fields = {"type", "vault", "root", "files", "age", "recipients", "identity"}
+    fields = {"type", "vault", "root", "files", "age", "recipients", "identity", "check_identity"}
     if (not isinstance(data, dict) or data.get("type") != "yard.private.v1"
             or "vault" not in data or data.keys() - fields):
         raise ValueError("expected a yard.private.v1 profile with a vault")
@@ -43,7 +43,7 @@ def arguments(filename, op, args, protected):
     roots = [Path(p).resolve() for p in protected]
     if "root" in data:
         roots.append(local("root").resolve())
-    separate = [profile, *(local(k) for k in ("age", "identity", "recipients") if k in data)]
+    separate = [profile, *(local(k) for k in ("age", "identity", "recipients", "check_identity") if k in data)]
     for path in separate:
         actual = path.resolve()
         if any(actual.is_relative_to(root) for root in [*roots, vault.resolve()]):
@@ -71,7 +71,9 @@ def arguments(filename, op, args, protected):
         result.append(args[0])
         if len(args) == 1:
             return result
-    elif op in ("transfer", "restore") and len(args) == 2 and args[1]:
+    elif op == "rekey" and len(args) == 1:
+        result.append(args[0])
+    elif op in ("transfer", "restore", "export") and len(args) == 2 and args[1]:
         # Unlike profile settings, the explicit destination is caller-relative.
         dest = Path.cwd() / args[1]
         outside(dest)
@@ -80,4 +82,8 @@ def arguments(filename, op, args, protected):
             return result
     else:
         raise ValueError("invalid personal operation, see ./dev --help")
+    if op in ("rekey", "export"):
+        result.extend(["--recipients", local("recipients")])
+        if "check_identity" in data:
+            result.extend(["--check-identity", local("check_identity")])
     return [*result, "--age", local("age"), "--identity", local("identity")]

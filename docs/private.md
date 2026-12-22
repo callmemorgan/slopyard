@@ -105,6 +105,7 @@ command-line paths. Ordinary tasks receive no private files.
 | `current`, `history`, `verify VERSION`, `transfer VERSION DEST` | None |
 | `save [--expect empty or VERSION]` | `root`, `files`, `age`, `recipients` |
 | `verify VERSION --decrypt`, `restore VERSION DEST [--with-current]` | `age`, `identity` |
+| [`rekey CURRENT`, `export VERSION NEW_VAULT`](rotation.md) | `age`, `identity`, `recipients` and optional `check_identity` |
 
 All settings are local and trusted. The file is a JSON object up to
 64 KiB. Use literal paths, with each entry in `files` relative to
@@ -148,8 +149,10 @@ file must be private to its owner. A keyless transfer never needs the
 identity file, recipients file, compiler or project store.
 
 To enroll another device, generate its identity there. Authenticate the
-public key separately, add it to the trusted recipients file and save the
-files again. Removing a recipient affects **future saves only**. Previously
+public key separately, add it to the trusted recipients file and
+[rekey the current configuration](rotation.md). To give a device just
+one version, export a new encrypted root. Removing a recipient affects
+**future versions only**. Previously
 authorized parties can still read the old copies. Rotate credentials at
 their issuer when access changes. No operation revokes an issued
 credential, erases historical ciphertext or synchronizes a secret by

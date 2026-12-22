@@ -35,6 +35,8 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev private PROFILE save [--expect empty|VERSION]
 ./dev private PROFILE current | history
 ./dev private PROFILE verify VERSION [--decrypt]
+./dev private PROFILE rekey CURRENT
+./dev private PROFILE export VERSION NEW_VAULT
 ./dev private PROFILE transfer VERSION DEST_VAULT
 ./dev private PROFILE restore VERSION DEST [--with-current]
 ./dev start NAME PATH...                  # fixed outputs

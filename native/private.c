@@ -37,7 +37,7 @@ static void write_all(int fd, const void *p, size_t size)
     }
 }
 
-static void read_all(int fd, void *data, size_t size)
+static void read_exact(int fd, void *data, size_t size)
 {
     for (size_t i = 0; i < size;) {
         ssize_t n = TEMP_FAILURE_RETRY(read(fd, (char *)data + i, size - i));
@@ -45,6 +45,11 @@ static void read_all(int fd, void *data, size_t size)
             errx(1, "truncated private data");
         i += n;
     }
+}
+
+static void read_all(int fd, void *data, size_t size)
+{
+    read_exact(fd, data, size);
     char extra;
     if (TEMP_FAILURE_RETRY(read(fd, &extra, 1)) != 0)
         errx(1, "unexpected private data");
@@ -224,6 +229,49 @@ static size_t length(int fd, off_t limit)
     return (size_t)st.st_size;
 }
 
+/* A selected recovery key can prove the new recipients work before
+ * anything is installed. Keep both decrypted streams in memory. */
+static void compare_plain(int plain, int reopened)
+{
+    size_t size = length(plain, MAX_PLAIN);
+    if (length(reopened, MAX_PLAIN) != size || lseek(plain, 0, SEEK_SET) != 0)
+        errx(1, "new private configuration differs");
+    while (size) {
+        char a[4096], b[4096];
+        size_t n = size < sizeof a ? size : sizeof a;
+        read_exact(plain, a, n);
+        read_exact(reopened, b, n);
+        if (memcmp(a, b, n))
+            errx(1, "new private configuration differs");
+        size -= n;
+    }
+}
+
+static void encrypt_files(int plain, const char *program, const char *recipients, const char *confirm)
+{
+    length(plain, MAX_PLAIN);
+    if (lseek(plain, 0, SEEK_SET) != 0)
+        err(1, "rewind private configuration");
+    int cipher = transform(program, recipients, plain, true);
+    size_t size = length(cipher, MAX_CIPHER);
+    if (confirm) {
+        int checked = transform(program, confirm, cipher, false);
+        compare_plain(plain, checked);
+        close(checked);
+        if (lseek(cipher, 0, SEEK_SET) != 0)
+            err(1, "rewind verified ciphertext");
+    }
+    char *data = malloc(size);
+    if (!data)
+        err(1, "allocate encrypted buffer");
+    read_all(cipher, data, size);
+    if (size <= sizeof AGE - 1 || memcmp(data, AGE, sizeof AGE - 1))
+        errx(1, "expected an age v1 payload");
+    write_all(STDOUT_FILENO, data, size);
+    close(cipher);
+    free(data);
+}
+
 static void pack(const char *root, const char *previous, const char *program, const char *recipients,
                  int count, char **paths)
 {
@@ -254,21 +302,9 @@ static void pack(const char *root, const char *previous, const char *program, co
         write_all(plain, buf, st.st_size);
     }
     close(dir);
-    if (lseek(plain, 0, SEEK_SET) != 0)
-        err(1, "rewind private configuration");
-    int cipher = transform(program, recipients, plain, true);
-    close(plain);
-    size_t size = length(cipher, MAX_CIPHER);
-    char *data = malloc(size);
-    if (!data)
-        err(1, "allocate encrypted buffer");
-    read_all(cipher, data, size);
-    if (size <= sizeof AGE - 1 || memcmp(data, AGE, sizeof AGE - 1))
-        errx(1, "expected an age v1 payload");
-    write_all(STDOUT_FILENO, data, size);
-    close(cipher);
-    free(data);
     free(buf);
+    encrypt_files(plain, program, recipients, NULL);
+    close(plain);
 }
 
 
@@ -317,6 +353,24 @@ static int unpack(int plain, const char *previous, struct file files[MAX_FILES],
         pos += size;
     }
     return count;
+}
+
+/* The caller supplies the new version parent. Only the validated file
+ * records are preserved. Never materialize the old configuration. */
+static void reseal(const char *program, const char *recipients, const char *confirm,
+                   const char *parent, const struct file *files, int count)
+{
+    int plain = memory();
+    if (dprintf(plain, MAGIC "%s\n", parent) < 0)
+        err(1, "write private header");
+    for (int i = 0; i < count; ++i) {
+        write_all(plain, files[i].name, strlen(files[i].name)+1);
+        if (dprintf(plain, "%zu%c", files[i].size, 0) < 0)
+            err(1, "write private record");
+        write_all(plain, files[i].data, files[i].size);
+    }
+    encrypt_files(plain, program, recipients, confirm);
+    close(plain);
 }
 
 static void materialize(int root, const struct file *file)
@@ -374,6 +428,32 @@ static void discard(void)
         remove_private_tree(cleanup_parent, cleanup_name, true);
 }
 
+/* Export only the standalone encrypted root. A fresh sibling directory
+ * prevents loose objects from an older history travelling with it. */
+static void export_version(const char *vault, const char *dest, const char *id)
+{
+    const char *leaf;
+    int parent = yard_destination(dest, vault, &leaf);
+    char token[33];
+    int stage = yard_stage(parent, true, token);
+    snprintf(cleanup_name, sizeof cleanup_name, ".yard-restore-%s", token);
+    cleanup_parent = parent;
+    if (atexit(discard) || !strcmp(leaf, cleanup_name))
+        errx(1, "cannot stage private export");
+    int dir = make_directory(stage, PRIVATE_VAULT);
+    int blobs = make_directory(dir, "blobs");
+    close(make_directory(dir, "snapshots"));
+    yard_pack_member(blobs, id, false);
+    close(blobs);
+    write_pointer(dir, id);
+    close(dir);
+    sync_dir(stage);
+    close(stage);
+    yard_publish(parent, cleanup_name, leaf, true);
+    cleanup_parent = -1;
+    close(parent);
+}
+
 static void restore(const char *vault, const char *dest, const char *store, const char *snapshot,
                     int count, const struct file *files)
 {
@@ -429,6 +509,9 @@ int yard_private(int argc, char **argv)
         puts(id);
     } else if (argc == 5 && !strcmp(op, "private-select")) {
         select_version(argv[2], argv[3], argv[4]);
+    } else if (argc == 5 && !strcmp(op, "private-export") && valid_id(argv[4])) {
+        export_version(argv[2], argv[3], argv[4]);
+        puts("ok");
     } else if (argc >= 6 && argv[2][0] == '/' && argv[3][0] == '/' &&
                (!strcmp(argv[4], "-") || valid_id(argv[4]))) {
         /* Never give a key path or plaintext to a general-purpose logger. */
@@ -437,18 +520,27 @@ int yard_private(int argc, char **argv)
         if (argc >= 7 && !strcmp(op, "private-seal")) {
             check_location(argv[5], argv[3], false);
             pack(argv[5], argv[4], argv[2], argv[3], argc-6, argv+6);
-        } else if ((argc == 6 || argc == 7 || argc == 9) && !strcmp(op, "private-open")) {
+        } else if (((argc == 6 || argc == 7 || argc == 9) && !strcmp(op, "private-open")) ||
+                   ((argc == 8 || argc == 9) && !strcmp(op, "private-reseal") && argv[6][0] == '/' &&
+                    (!strcmp(argv[7], "-") || valid_id(argv[7])) && (argc == 8 || argv[8][0] == '/'))) {
             check_location(argv[5], argv[3], false);
             int plain = transform(argv[2], argv[3], STDIN_FILENO, false);
             struct file files[MAX_FILES];
             char *buffer;
             int count = unpack(plain, argv[4], files, &buffer);
             close(plain);
-            if (argc > 6)
-                restore(argv[5], argv[6], argc == 9 ? argv[7] : NULL, argc == 9 ? argv[8] : NULL,
-                        count, files);
+            if (!strcmp(op, "private-reseal")) {
+                check_location(argv[5], argv[6], false);
+                if (argc == 9)
+                    check_location(argv[5], argv[8], false);
+                reseal(argv[2], argv[6], argc == 9 ? argv[8] : NULL, argv[7], files, count);
+            } else {
+                if (argc > 6)
+                    restore(argv[5], argv[6], argc == 9 ? argv[7] : NULL, argc == 9 ? argv[8] : NULL,
+                            count, files);
+                puts("ok");
+            }
             free(buffer);
-            puts("ok");
         } else
             errx(1, "invalid private operation");
     } else
