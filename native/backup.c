@@ -179,7 +179,7 @@ static void header(char *data, char id[65])
 
 /* Storage paths consist solely of short ASCII components. Never put
  * source filenames into this protocol. They live inside v1 objects. */
-static void member(char *line, int store, int runs, int out)
+static void member(char *line, int store, int runs, int out, struct yard_writes *writes)
 {
     char *end = strchr(line, ' ');
     if (!end || (end-line) % 2 || end-line > 510)
@@ -225,7 +225,7 @@ static void member(char *line, int store, int runs, int out)
             err(1, "create attempt directory");
         to = directory(out, path);
     }
-    yard_member(from, leaf, to, leaf, size, end+1);
+    yard_member(from, leaf, to, leaf, size, end+1, writes);
     if (to >= 0) {
         /* The marker sorts before the state. Sync each attempt after its
          * last entry. The shared store directories are synced in bulk. */
@@ -279,6 +279,7 @@ static void members(const char *prefix, int store, int runs, int dest, FILE *rea
         match(readback, prefix, HEADER);
     if (writeout && fwrite(prefix, 1, HEADER, writeout) != HEADER)
         err(1, "write backup header");
+    struct yard_writes *writes = dest >= 0 ? yard_begin_writes() : NULL;
     char line[1024];
     while (fgets(line, sizeof line, stdin)) {
         size_t n = strlen(line);
@@ -289,12 +290,13 @@ static void members(const char *prefix, int store, int runs, int dest, FILE *rea
         if (writeout && fwrite(line, 1, n, writeout) != n)
             err(1, "write backup inventory");
         line[n-1] = 0;
-        member(line, store, runs, dest);
+        member(line, store, runs, dest, writes);
     }
     if (ferror(stdin))
         err(1, "read backup inventory");
     if (readback && (fgetc(readback) != EOF || ferror(readback) || fclose(readback)))
         errx(1, "unexpected data in backup manifest");
+    yard_finish_writes(writes);
     if (writeout)
         seal(writeout);
 }

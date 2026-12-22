@@ -269,7 +269,7 @@ static void totals(int vault)
 }
 
 static bool receive(const struct entry *e, struct storage *source, struct storage *dest,
-                    bool plan, bool existing)
+                    bool plan, bool existing, struct yard_writes *writes)
 {
     int dir = source->dir[e->area];
     if (dir < 0)
@@ -278,7 +278,7 @@ static bool receive(const struct entry *e, struct storage *source, struct storag
     if (state)
         dir = directory(dir, e->key);
     bool reused = yard_receive(dir, state ? "state" : e->id, dest->dir[e->area],
-                                e->id, e->size, plan, existing);
+                                e->id, e->size, plan, existing, e->area == RECORD ? NULL : writes);
     if (state)
         close(dir);
     return reused;
@@ -324,6 +324,7 @@ static void transfer(char **argv, bool send, bool plan)
         if (fwrite(raw, 1, HEADER, out) != HEADER)
             err(1, "write transfer header");
     }
+    struct yard_writes *writes = out ? yard_begin_writes() : NULL;
     char line[512];
     while (fgets(line, sizeof line, stdin)) {
         size_t n = strlen(line);
@@ -333,11 +334,12 @@ static void transfer(char **argv, bool send, bool plan)
             err(1, "write transfer index");
         line[n-1] = 0;
         struct entry e = parse(line);
-        bool have = receive(&e, &source, &dest, plan, existing);
+        bool have = receive(&e, &source, &dest, plan, existing, writes);
         add(have ? &reused : &missing, e.size);
     }
     if (ferror(stdin))
         err(1, "read transfer index");
+    yard_finish_writes(writes);
     finish(&source, false);
     /* A retry can reuse objects from a process killed before directory
      * sync. Flush every area again before acknowledging the stage. */
@@ -403,7 +405,7 @@ static void unpack(const char *path, const char *target, const char *member)
                 errx(1, "truncated pack index");
             line[n-1] = 0;
             struct entry e = parse(line);
-            yard_member(dest.dir[e.area], e.id, -1, NULL, e.size, e.id);
+            yard_member(dest.dir[e.area], e.id, -1, NULL, e.size, e.id, NULL);
         }
         if (ferror(stdin))
             err(1, "read pack index");
@@ -418,7 +420,7 @@ static void unpack(const char *path, const char *target, const char *member)
 
 /* Reconstruct the conventional runner layout in an unpublished directory.
  * Restore never links live files into the pool. */
-static void restore_entry(struct entry e, int out, int from)
+static void restore_entry(struct entry e, int out, int from, struct yard_writes *writes)
 {
     static const char *const dirs[AREAS] = {
         "runs", "store/blobs", "runs/.checkpoints/blobs", "runs/.adoptions/blobs",
@@ -435,7 +437,7 @@ static void restore_entry(struct entry e, int out, int from)
         marker(dir, ".yard-attempt-v1");
         target = "state";
     }
-    yard_member(from, e.id, dir, target, e.size, e.id);
+    yard_member(from, e.id, dir, target, e.size, e.id, writes);
     if (e.area == RECORD)
         sync_dir(dir);
     close(dir);
@@ -460,6 +462,7 @@ static void check(int vault, int gen, const char *expected, int out)
             err(1, "write decision pointer");
         seal(pointer);
     }
+    struct yard_writes *writes = out >= 0 ? yard_begin_writes() : NULL;
     char line[512];
     while (fgets(line, sizeof line, stdin)) {
         size_t n = strlen(line);
@@ -470,12 +473,13 @@ static void check(int vault, int gen, const char *expected, int out)
         struct entry e = parse(line);
         int from = source.dir[e.area];
         if (out >= 0)
-            restore_entry(e, out, from);
+            restore_entry(e, out, from, writes);
         else
-            yard_member(from, e.id, -1, NULL, e.size, e.id);
+            yard_member(from, e.id, -1, NULL, e.size, e.id, NULL);
     }
     if (ferror(stdin) || fgetc(f) != EOF || ferror(f) || fclose(f))
         errx(1, "invalid transfer index end");
+    yard_finish_writes(writes);
     finish(&source, false);
 }
 

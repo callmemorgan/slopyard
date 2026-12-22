@@ -48,12 +48,12 @@ define link_native
 	@set -eu; mkdir -p build; stage=$$(mktemp -d build/native.XXXXXX); \
 	trap 'rm -rf "$$stage"' EXIT; \
 	$(CC) -std=c11 -Wall -Wextra $(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS) $(1) \
-	  $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) -o "$$stage/$@"; \
+	  $(filter %.c,$^) $(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS) $(2) -o "$$stage/$@"; \
 	mv -Tf "$$stage/$@" "$@"
 endef
 
 yard-io: native/io.c native/backup.c native/backup.h native/pool.c native/private.c native/recover.c native/dirs.h
-	$(call link_native,-DYARD_WRITER)
+	$(call link_native,-DYARD_WRITER,-lrt)
 
 yard-recover: native/recover.c
 	$(call link_native)
@@ -108,6 +108,8 @@ check-loss: all
 
 check-backup: all check-incremental
 	$(PYTHON) tests/backup.py
+	CC="$(CC)" YARD_TEST_CFLAGS="$(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS)" \
+	  YARD_TEST_LDFLAGS="$(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS)" $(PYTHON) tests/backup_sync.py
 
 check-incremental: all
 	$(PYTHON) tests/incremental.py

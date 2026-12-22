@@ -37,6 +37,30 @@ compiler source from the adopted `slop.snapshot`. A configured external
 project can use `./dev --project CONFIG backup VAULT --incremental`.
 Both accept `--expect GENERATION` and `--dry-run`.
 
+## Disk writes on a first copy
+
+The writer can wait on up to 32 independent `fsync` operations at once.
+Ordinary tree saves use up to four per worker group across at most eight
+groups. All byte checks still run. A new pool object remains unnamed until
+its own sync succeeds. The writer finishes the file syncs before syncing
+the object directories and sealing the index. Full archives and restores
+keep their copies in private staging until complete.
+
+With a low descriptor limit or unavailable asynchronous I/O, the writer
+uses ordinary synchronous writes. A reported completion failure stops
+publication. Retry to reuse already installed objects. The
+[fault tests](../tests/backup_sync.py) cover both paths, including an
+interruption while multiple syncs are pending.
+
+In one local Linux trial on Btrfs, the [T3 Code tree](../examples/t3code)
+at `43ef78bf4e62bd30402a93f3601c0bafd7a3892a` produced 39,539 objects
+with 469,588,795 bytes. Two transfers to empty vaults on the same SSD
+took about 6.1 seconds each. Both copies had identical index and object
+bytes, independent inodes and zero copied objects on redelivery.
+The full and incremental restores each passed generation inspection.
+These are local filesystem observations with a warm source, excluding
+network time, independent byte comparison and project checks.
+
 ## Move an existing generation
 
 For small updates between machines that already share an incremental
