@@ -44,6 +44,24 @@ def exercise(blocks, cwd=ROOT):
         return result.stdout
 
 
+def installed_guides(source, runtime):
+    """Run the same trusted examples with the tools in the extracted package."""
+    names = ["yard-first", "preview", "combination", "extraction", "offers"]
+    if shutil.which("ssh-keygen"):
+        names.append("signatures")
+    if shutil.which("age") and shutil.which("age-keygen"):
+        names.extend(["private", "rotation"])
+    for name in names:
+        blocks = commands(source / "docs" / (name + ".md"))
+        installed = [block.replace("./dev ", "./bin/yard-project ").replace("./yard", "./bin/yard")
+                     for block in blocks]
+        try:
+            exercise(installed, cwd=runtime)
+        except ValueError as error:
+            raise ValueError(f"installed {name} trial failed. {error}") from error
+    return names
+
+
 def anchors(path):
     # All internal anchors used by these guides are simple headings.
     text = re.sub(r"^```.*?^```$", "", path.read_text(encoding="utf-8"), flags=re.MULTILINE | re.DOTALL)

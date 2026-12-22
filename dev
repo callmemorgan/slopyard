@@ -79,6 +79,7 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 if PACKAGED:
     USAGE = """yard-project doctor PARENT [--expect RUNNER_ID]
 yard-project create DIR --source FOLDER --check PROGRAM [--input NAME=PATH]...
+yard-project private PROFILE OPERATION ...
 yard-project --project DIR_OR_PROFILE OPERATION ...
 
 Project commands
@@ -882,6 +883,8 @@ def main(op, *args):
 
         profile, action, *rest = args
         combine = action == "restore" and len(rest) == 3 and rest[-1] == "--with-current"
+        if PACKAGED and not PROJECT and combine:
+            raise SystemExit("yard-project: --with-current requires --project DIR_OR_PROFILE")
         roots = [ROOT, STORE, RUNS]
         if PROJECT:
             roots.extend([PROJECT.root, PROJECT.runner])
@@ -1003,7 +1006,7 @@ if __name__ == "__main__":
     if not argv or argv[0] in ("help", "--help"):
         print(USAGE)
         sys.exit()
-    if PACKAGED and argv[0] not in ("doctor", "create", "--project"):
+    if PACKAGED and argv[0] not in ("doctor", "create", "private", "--project"):
         raise SystemExit(USAGE)
     try:
         if argv[0] == "--project":

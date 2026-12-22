@@ -76,6 +76,10 @@ of that version. Earlier versions remain available.
 The optional Python helper can keep the approved file set, vault and
 local key locations in a personal profile. Continuing the example above,
 run from a Yard checkout and keep the profile outside the checkout.
+With an [installed runtime](installation.md#use-a-personal-profile),
+replace `./dev private` with `yard-project private` and `./yard` with
+`yard`. The standalone profile needs no project. Use an explicit
+`--project` when adding the adopted source to a restore.
 
 ```sh
 cat > "$site/personal.json" <<JSON

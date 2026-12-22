@@ -120,6 +120,17 @@ Keep keys, profiles and real secrets separate. A checker can execute code
 with your permissions. Only check code you trust. A passed result still
 needs an explicit adoption.
 
+## Use a personal profile
+
+With a trusted `yard.private.v1` profile and an existing encrypted
+vault, `yard-project private PROFILE current` reads the current version
+without a project. The source kit includes the full profile example in
+`yard/docs/private.md`. Use `yard-project private PROFILE` wherever
+that example uses `./dev private PROFILE`. The optional
+`--with-current` restore also needs a project. Use
+`yard-project --project PROJECT private PROFILE restore VERSION DEST --with-current`
+to select its adopted source explicitly.
+
 ## Build from the source kit
 
 Install GNU Make, a C11 compiler, standard build tools, pkg-config and

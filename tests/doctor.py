@@ -26,7 +26,7 @@ class Doctor(unittest.TestCase):
         self.lab = self.home / "trial parent"
         self.lab.mkdir()
         (self.lab / "keep").write_bytes(b"important")
-        for name in (*NATIVE, "dev", "yard_doctor.py"):
+        for name in (*NATIVE, "dev", "yard_doctor.py", "yard_private.py"):
             shutil.copy2(ROOT / name, self.tools / name)
         shutil.copy2(ROOT / "dev", self.tools / "yard-project")
         sums = "".join(f"{hashlib.sha256((self.tools / p).read_bytes()).hexdigest()}  {p}\n" for p in NATIVE)
@@ -80,6 +80,24 @@ class Doctor(unittest.TestCase):
         self.assertFalse(witness.exists())
         (self.tools / "yard-run").unlink()
         self.doctor(self.lab, fail="installation")
+        self.unchanged()
+
+    def test_installed_personal_profiles_have_no_implicit_project(self):
+        profile = self.home / "personal.json"
+        profile.write_text(json.dumps({"type": "yard.private.v1", "vault": "vault"}))
+
+        def request(*args):
+            return subprocess.run([sys.executable, self.tools / "yard-project", *args],
+                                  cwd=self.home, env={"PATH": ""}, capture_output=True, timeout=12)
+
+        # No project context may be inferred from the working directory
+        # or from the location of the package.
+        response = request("private", profile, "restore", "a"*64, self.lab / "out", "--with-current")
+        self.assertEqual(response.returncode, 1)
+        self.assertIn(b"requires --project", response.stderr)
+        self.assertFalse(response.stdout)
+        self.assertNotEqual(request("current").returncode, 0)
+        self.assertFalse((self.home / "vault").exists())
         self.unchanged()
 
     def test_missing_metadata_or_wrong_platform(self):

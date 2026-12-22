@@ -13,7 +13,7 @@ import sys
 import tarfile
 import tempfile
 
-from guides import commands, exercise
+from guides import commands, exercise, installed_guides
 
 ROOT = Path(__file__).resolve().parents[1]
 YARD = ROOT / "yard"
@@ -140,6 +140,9 @@ def check(products, expected, rebuild):
         exercise([install[-1], *commands(guide, start="Try a project", stop="Build from the source kit")],
                  cwd=runtime)
         print("The relocated project driver completed an assignment without Git.", flush=True)
+        print("Installed guides passed for " + ", ".join(installed_guides(source / "yard", runtime)),
+              flush=True)
+        assert {p.name for p in (runtime / "bin").iterdir()} == set(BINARIES) | DRIVER
         # Recompile the standalone reader, independent of Slop and Yard.
         compiler = shlex.split(os.environ.get("CC", "cc"))
         pkg = shlex.split(os.environ.get("PKG_CONFIG", "pkg-config"))

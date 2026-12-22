@@ -83,6 +83,28 @@ selected files and prior generation. Repeat the [project exercise](../examples/t
 and [backup checks](incremental.md) on the intended storage before
 planning capacity.
 
+## Independent builds and recovery
+
+The release trial used the local Linux environment and a Debian 12
+container on the same physical machine. Both ran with external networking
+disabled. The Debian trial began with a C compiler, a copy of the
+single-file reader source and the recovered pair of data directories.
+It compiled that reader, recovered both source trees, checked the Slop
+bootstrap inputs and built Yard. The inspection report matched the
+original, including the selected source and generation ID.
+
+The native environments used different C compilers and different
+libcrypto versions. Each rebuilt the four native tools byte for byte
+from its own source archive. Compare executable IDs within the same
+build environment. Use the verified source IDs to compare the two
+installations.
+
+A [retained vault copy](incremental.md#copy-a-retained-set-to-a-new-vault)
+also covered both T3 Code generations from the changed-file trial.
+Its planned union of 79,090 objects and 965,552,284 payload bytes matched
+the installed copy. Each restored history matched its original inspection
+report with no access to the sender.
+
 ## What to repeat before relying on an installation
 
 - Run [the host check](installation.md#check-a-new-host) in the intended

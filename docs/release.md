@@ -63,7 +63,10 @@ python3 tests/bundle.py DEST --expect PACKAGE --rebuild
 
 This verifies the checksums, source trees and runtime set, runs a
 relocated project with no Git or compiler on its command path, and
-builds the standalone reader from the supplied C source. `--rebuild`
+builds the standalone reader from the supplied C source. It exercises
+the trusted workflow guides from the source archive against the
+installed commands, including signature and private history trials
+when their external tools are available. `--rebuild`
 also rebuilds Slop and Yard from the extracted kit and requires the
 four executable digests to match. Use the same compiler, libraries and
 build settings for this comparison.
