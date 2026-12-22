@@ -57,7 +57,7 @@ fn attempt(dst:Buffer,row:Record)->Unit = {
   optional(dst,row.checkpoint)
   buf_append(dst,",\"resumed_from\":")
   optional(dst,row.origin)
-  buf_append(dst,row.input_fields)
+  buf_append(dst,row.details)
   buf_append(dst,",\"pins\":[")
   let pins=row.pins
   for i in 0..pins.len/64 {

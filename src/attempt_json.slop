@@ -1,5 +1,5 @@
 // Human-readable paths when possible. Keep non-UTF-8 POSIX names lossless.
-use attempt.{State,Answer,Plan,outcome,selected,add_path,terminal}
+use attempt.{State,Answer,Plan,Members,outcome,selected,add_path,terminal}
 use json.{at,advance,member,object_start,string,skip_space,read_json}
 use history.{hex_path}
 use inputs.{Inputs}
@@ -32,6 +32,20 @@ fn path(dst:Buffer,value:Bytes)->Unit = {
 
 pub fn optional(dst:Buffer,value:Bytes)->Unit = {
   if value=="" then buf_append(dst,"null") else quote(dst,value)
+}
+
+pub fn member_fields(dst:Buffer,group:Members)->Unit = {
+  if map_len(group.names)==0 { return () }
+  buf_append(dst,",\"members\":[")
+  for i in 0..map_len(group.names) {
+    if i>0 { buf_push(dst,44) }
+    buf_append(dst,"{\"attempt\":")
+    quote(dst,map_key(group.names,i))
+    buf_append(dst,",\"evidence\":")
+    quote(dst,text_get(group.digests,i))
+    buf_push(dst,125)
+  }
+  buf_push(dst,93)
 }
 
 fn paths(dst:Buffer,names:WordMap)->Unit = {
@@ -83,10 +97,11 @@ pub fn render(state:State)->Bytes = {
     buf_append(dst,",\"derivation\":")
     quote(dst,p.derived)
   }
+  member_fields(dst,p.group)
   buf_append(dst,",\"resumed_from\":")
   optional(dst,p.origin)
   buf_append(dst,",\"workspace\":")
-  if p.derived=="proposal" || (p.parent!="" && p.origin=="") then buf_append(dst,"null")
+  if p.derived!="" || (p.parent!="" && p.origin=="") then buf_append(dst,"null")
   else quote(dst,join_bytes(p.key,"/work"))
   buf_append(dst,",\"checkpoint\":")
   optional(dst,state.checkpoint)

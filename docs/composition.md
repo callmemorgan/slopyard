@@ -1,5 +1,8 @@
 # Replay and undo
 
+When several results share a starting point and none has been selected,
+[combine them](combination.md) for a single review and adoption.
+
 Two passing attempts may disagree without touching the same files. Yard
 can try one answer on top of the other. It checks the resulting files in
 fresh directories and leaves [adoption](adoption.md) to the runner.

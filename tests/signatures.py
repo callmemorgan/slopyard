@@ -163,6 +163,28 @@ class Signed(ProjectCase):
         self.assertEqual(json.loads(reverse.stdout)["status"], "failed")
         self.assertEqual(self.witness.read_text(), "old\n")
 
+    def test_combining_cannot_discard_a_signer_requirement(self):
+        self.send()
+        self.check.write_text('#!/bin/sh\nset -eu\ntest -s value\necho ran >> "$WITNESS"\n')
+        imported = self.peer(*self.delivery)
+        self.peer("check", "accepted", "inbox", "--trust", imported["candidate"])
+        self.peer("start", "own", "extra")
+        (self.incoming / "own/work/extra").touch()
+        self.peer("finish", "own")
+        combined = self.peer("combine", "together", "own", "accepted")
+        self.witness.unlink()
+        self.revoked.write_bytes(self.public.read_bytes())
+        verify = ("check", "all", "together", "--trust", combined["candidate"])
+        self.peer(*verify, fail=True)
+        self.assertFalse(self.witness.exists())
+        self.assertFalse((self.incoming / "all").exists())
+        self.revoked.write_bytes(b"")
+        self.peer(*verify)
+        self.revoked.write_bytes(self.public.read_bytes())
+        self.peer("adopt", "all", fail=True)
+        self.assertEqual(self.peer("current")["id"], self.original["id"])
+        self.assertTrue(self.peer("inspect")["complete"])
+
     def test_no_automatic_signing_no_overwrite_and_no_key_in_source(self):
         self.assertFalse(self.sig.exists())
         self.dev(*self.sign[:-1], "0"*64, fail=True)

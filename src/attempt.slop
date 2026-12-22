@@ -6,8 +6,23 @@ use projection.{valid_path}
 use host.{invoke}
 use inputs.{Inputs,inputs,add_input,same_inputs,require_inputs}
 
+pub type Members = {names:WordMap,digests:Strings}
+
+pub fn members()->Members = Members(word_map(),strings())
+
+pub fn add_member(group:Members,name id:Bytes)->Result[Unit,Bytes] = {
+  let n=map_len(group.names)
+  if n>=64 || !valid_alias(name) || !valid_id(id) ||
+     (n>0 && compare_bytes(map_key(group.names,n-1),name)!=0) {
+    return Err("expected unique member attempts in byte order")
+  }
+  map_put(group.names,name,n)
+  text_set(group.digests,n,id)
+  Ok()
+}
+
 pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,derived:Bytes,fixed:Bool,
-                 allowed:WordMap,checks:WordMap,pins:Strings,inputs:Inputs}
+                 allowed:WordMap,checks:WordMap,pins:Strings,inputs:Inputs,group:Members}
 pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap}
 pub type State = {plan:Plan,checkpoint:Bytes,recovery_note:Bytes,answer:Answer,status:Bytes,
                   candidate:Bytes,results:Strings}
@@ -108,6 +123,11 @@ fn payload(state:State)->Bytes = {
   field(dst,state.recovery_note)
   request(dst,state.answer)
   paths(dst,"allow",p.allowed)
+  for i in 0..map_len(p.group.names) {
+    field(dst,"member")
+    field(dst,map_key(p.group.names,i))
+    field(dst,text_get(p.group.digests,i))
+  }
   for i in 0..map_len(p.inputs.names) {
     field(dst,"input")
     field(dst,map_key(p.inputs.names,i))
@@ -132,7 +152,12 @@ fn checksum(data:Bytes)->Result[Bytes,Bytes] = {
 pub fn same_plan(a b:Plan)->Bool = {
   if a.key!=b.key || a.job!=b.job || a.base!=b.base || a.parent!=b.parent ||
      a.origin!=b.origin || a.derived!=b.derived || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
-     map_len(a.checks)!=map_len(b.checks) || !same_inputs(a.inputs,b.inputs,true) { return false }
+     map_len(a.checks)!=map_len(b.checks) || !same_inputs(a.inputs,b.inputs,true) ||
+     map_len(a.group.names)!=map_len(b.group.names) { return false }
+  for i in 0..map_len(a.group.names) {
+    if map_key(a.group.names,i)!=map_key(b.group.names,i) ||
+       text_get(a.group.digests,i)!=text_get(b.group.digests,i) { return false }
+  }
   // Check order is meaningful, declaration order of outputs is not.
   for i in 0..map_len(a.checks) {
     if map_key(a.checks,i)!=map_key(b.checks,i) || text_get(a.pins,i)!=text_get(b.pins,i) {
@@ -182,7 +207,7 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
   let derived=parts[0]=="yard-derived-v1"
   if derived then {
     if parts[6]!="" || parts[9]!="" || parts[11]!="ready" { return Err("invalid derived attempt") }
-    if parts[5]=="proposal" then {
+    if parts[5]=="proposal" || parts[5]=="combine" then {
       if parts[4]!="" || parts[7]!="unverified" { return Err("invalid proposal") }
     } else if (parts[5]!="replay" && parts[5]!="undo") || parts[4]=="" || parts[4]==key {
       return Err("invalid derivation")
@@ -202,7 +227,7 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     return Err("invalid note in attempt")
   }
   let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],if derived then parts[5] else "",
-                parts[5]=="fixed",word_map(),word_map(),strings(),inputs())
+                parts[5]=="fixed",word_map(),word_map(),strings(),inputs(),members())
   let answer=Answer(parts[11],parts[12],word_map(),word_map())
   let results=strings()
   let mut i=13
@@ -211,12 +236,16 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     let tag=parts[i]
     let path=parts[i+1]
     i=i+2
-    if tag=="input" then {
+    if tag=="member" then {
+      if plan.derived!="combine" || i>=parts.len || path==key { return Err("invalid member in attempt") }
+      add_member(plan.group,path,parts[i])?
+      i=i+1
+    } else if tag=="input" then {
       if parts.len-i<2 || map_len(plan.checks)!=0 { return Err("invalid input in attempt") }
       add_input(plan.inputs,path,parts[i],parts[i+1])?
       i=i+2
     } else if tag=="check" then {
-      if plan.derived=="proposal" || parts.len-i<2 || path=="" || path[0]!=47 ||
+      if plan.derived=="proposal" || plan.derived=="combine" || parts.len-i<2 || path=="" || path[0]!=47 ||
          !valid_id(parts[i]) || map_has(plan.checks,path) {
         return Err("invalid check in attempt")
       }
@@ -233,6 +262,9 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     else if tag=="output" then add_path(answer.outputs,path)?
     else if tag=="delete" then add_path(answer.deletions,path)?
     else { return Err("unexpected attempt field") }
+  }
+  if plan.derived=="combine" && (map_len(plan.group.names)<2 || answer.note!="" || parts[10]!="") {
+    return Err("invalid combined proposal")
   }
   if map_len(plan.inputs.names)>0 && map_len(plan.checks)==0 { return Err("inputs require checks") }
   let state=State(plan,parts[6],parts[10],answer,parts[7],parts[8],results)

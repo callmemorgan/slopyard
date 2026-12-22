@@ -52,6 +52,7 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev resume | recheck NEW PREVIOUS        # rebinds the current project checks
 ./dev recheck NEW PREVIOUS --refresh-inputs
 ./dev replay | undo NEW PREVIOUS
+./dev combine NAME MEMBER MEMBER ...       # one unverified proposal
 ./dev offer ATTEMPT FILE [--dry-run]       # send selected changes only
 ./dev sign ATTEMPT FILE --expect OFFER_ID  # detached FILE.sig for a configured project
 ./dev receive NAME FILE --expect OFFER_ID [--from SIGNER]
@@ -77,7 +78,7 @@ yard-project --project DIR_OR_PROFILE OPERATION ...
 Project commands
     current, history, restore DEST [--decision ID]
     start NAME PATH..., checkpoint NAME, finish NAME, status NAME, clean NAME
-    review NAME [--restore DEST], evidence NAME, adopt NAME
+    combine NAME MEMBER MEMBER ..., review NAME [--restore DEST], evidence NAME, adopt NAME
     resume, retry, abandon, recheck, replay, undo
     offer, sign, receive, verify-offer, check
     inspect, backup, private, seed, github, patch, verify-mirror
@@ -351,9 +352,9 @@ def inherited(name, *, github=False, refresh=False, undo=False):
     The paths may differ after the checkout moves. The digests may not, and
     the native operation verifies each pin again before it runs anything."""
     state = record("status", name)
-    local = state["job"].startswith("yard/") and state.get("derivation") != "proposal"
+    local = state["job"].startswith("yard/") and state.get("derivation") not in ("proposal", "combine")
     if not local or (state["job"].startswith(GITHUB_JOB) and not github):
-        raise SystemExit("dev: expected a local Yard task, check imports with ./dev github check")
+        raise SystemExit("dev: explicitly review and check proposals before using them as local tasks")
     if not undo:
         authorize_origin(state)
     current = trusted_checks()
@@ -410,17 +411,44 @@ def authenticate(task, *, required=False):
 def authorize_origin(task):
     # A new observation or replay cannot shed the original policy. Undo
     # is a local reversal and stays possible after removing a signer.
-    seen = set()
-    while not task["job"].startswith(GITHUB_JOB):
-        if task.get("derivation") == "proposal":
-            authenticate(task)
-            return
-        if task.get("derivation") == "undo" or not task["from"]:
-            return
-        if task["attempt"] in seen:
+    active, done = set(), set()
+    stack = [(task, False)]
+    while stack:
+        item, leaving = stack.pop()
+        name, kind = item["attempt"], item.get("derivation")
+        if leaving:
+            active.remove(name)
+            done.add(name)
+            continue
+        if name in done or item["job"].startswith(GITHUB_JOB):
+            continue
+        if name in active:
             raise SystemExit("dev: cyclic task history")
-        seen.add(task["attempt"])
-        task = record("status", task["from"])
+        active.add(name)
+        stack.append((item, True))
+        if kind == "proposal":
+            authenticate(item)
+        elif kind == "combine":
+            for member in item["members"]:
+                previous = record("status", member["attempt"], "--expect", member["evidence"])
+                if (previous["status"] != "passed" or previous["job"] != item["job"]
+                        or previous["base"] != item["base"]):
+                    raise SystemExit("dev: member outside the combined decision")
+                stack.append((previous, False))
+        elif kind != "undo" and item["from"]:
+            stack.append((record("status", item["from"]), False))
+
+
+def combine_tasks(name, *members):
+    if not 2 <= len(members) <= 64 or len(set(members)) != len(members) or name in members:
+        raise SystemExit("dev: supply a new name and 2 to 64 distinct member attempts")
+    active = record("current")
+    job = "yard/" + active["id"]
+    for member in members:
+        task = project_task(member)
+        if task["status"] != "passed" or task["base"] != active["snapshot"] or task["job"] != job:
+            raise SystemExit("dev: combine requires passing local members on the current decision")
+    return record("combine", name, job, active["snapshot"], *members)
 
 
 def sign_offer(name, filename, expected):
@@ -490,21 +518,22 @@ def review(name, destination=None):
     return {"type": "review.v1", "offer": offer.get("id"), "has_proof": "proof" in offer,
             "attempt": name, "status": task["status"],
             "base": task["base"], "candidate": task["candidate"],
-            "changes": changes}
+            "members": task.get("members", []), "changes": changes}
 
 
-def check_offer(name, previous, trusted):
+def check_proposal(name, previous, trusted):
     task = record("status", previous)
-    offer = local_offer(task)["id"]
+    combined = task.get("derivation") == "combine"
+    origin = {"members": task["members"]} if combined else {"offer": local_offer(task)["id"]}
     if trusted != task["candidate"]:
         raise SystemExit("dev: --trust must name the reviewed local candidate")
     active = record("current")
     if task["base"] != active["snapshot"] or task["job"] != "yard/" + active["id"]:
-        raise SystemExit("dev: Yard advanced, receive the offer under a fresh name and review again")
-    authenticate(task)
+        raise SystemExit("dev: Yard advanced, prepare a new proposal and review it again")
+    authorize_origin(task)
     flags = [arg for program in CHECKS for arg in ("--check", program)]
     checked = record("recheck", name, previous, *flags, *input_flags())
-    return {**checked, "offer": offer}
+    return {**checked, **origin}
 
 
 def derive(op, name, source):
@@ -822,6 +851,8 @@ def main(op, *args):
         return restore_source(args[0], args[2] if len(args) == 3 else None)
     if op == "evidence" and len(args) == 1:
         return evidence(*args)
+    if op == "combine" and len(args) >= 3:
+        return combine_tasks(*args)
     if op == "offer" and len(args) in (2, 3) and args[1]:
         return record("offer", args[0], handoff_path(args[1]), *args[2:])
     if op == "sign" and len(args) == 4 and args[2] == "--expect":
@@ -833,7 +864,7 @@ def main(op, *args):
     if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
         return review(args[0], args[2] if len(args) == 3 else None)
     if op == "check" and len(args) == 4 and args[2] == "--trust":
-        return check_offer(args[0], args[1], args[3])
+        return check_proposal(args[0], args[1], args[3])
     if op == "backup" and args and args[0] and not args[0].startswith("--"):
         return backup_project(handoff_path(args[0]), *args[1:])
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):

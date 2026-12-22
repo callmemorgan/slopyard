@@ -1,0 +1,147 @@
+// Combine completed work on one exact base. Never issue a workspace,
+// install an intermediate tree, inherit a verdict or choose a winner.
+use history.{entry,header,valid_id}
+use projection.{encoded,sorted,assemble}
+use store.{Store,get,install,verify}
+use inputs.{inputs}
+use host.{invoke}
+use receipt.{valid_alias,valid_operation}
+use attempt.{Plan,Answer,State,load,members,add_member,fits}
+use generation.{digest}
+
+type Changes = {names:WordMap,rows:Strings,owners:Strings}
+
+// Index the original path bytes by their manifest spelling. Selection
+// alone is insufficient: unchanged entries must contribute nothing.
+fn paths(selected:WordMap)->WordMap = {
+  let index=word_map()
+  for i in 0..map_len(selected) { map_put(index,encoded(map_key(selected,i)),i) }
+  index
+}
+
+fn take(all:Changes,owner path row:Bytes,index names:WordMap)->Result[Unit,Bytes] = {
+  if !map_has(index,path) { return Err("member changed a path outside its declared result") }
+  let name=map_key(names,map_get(index,path))
+  if map_has(all.names,name) {
+    let first=text_get(all.owners,map_get(all.names,name))
+    let pair=join_bytes(join_bytes(first," and "),owner)
+    return Err(join_bytes(join_bytes("overlapping changes from ",pair),join_bytes(", path_hex=",path)))
+  }
+  let n=map_len(all.names)
+  map_put(all.names,name,n)
+  text_set(all.rows,n,row)
+  text_set(all.owners,n,owner)
+  Ok()
+}
+
+// Compare complete verified trees. A missing parent or an unselected
+// change cannot be hidden behind a shorter declaration of outputs.
+fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
+  let outs=paths(a.outputs)
+  let dels=paths(a.deletions)
+  let start=map_len(all.names)
+  let mut removed=0
+  let mut i=header().len
+  let mut j=i
+  while i<before.len || j<after.len decreases before.len-i+(after.len-j) {
+    let left=entry(before,i)
+    let right=entry(after,j)
+    let order=if i==before.len then 2 else if j==after.len then 0
+              else compare_bytes(left.path,right.path)
+    if order==0 then {
+      take(all,key,left.path,"",dels,a.deletions)?
+      removed=removed+1
+    } else if order==2 || left.kind!=right.kind || left.id!=right.id {
+      take(all,key,right.path,after[j..right.next],outs,a.outputs)?
+    }
+    if order!=2 { i=left.next }
+    if order!=0 { j=right.next }
+  }
+  if removed!=map_len(dels) { return Err("member deletion does not match the base") }
+  if map_len(all.names)==start { return Err(join_bytes("no changes in member ",key)) }
+  Ok()
+}
+
+pub type Product = {state:State,manifest:Bytes}
+
+// The inspector uses exactly this computation without writing to the
+// store. The full record digest binds each contributor and its checks.
+pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records:Vec[Bytes])->Result[Product,Bytes] = {
+  if names.len<2 || names.len>64 || names.len!=records.len { return Err("expected 2 to 64 members") }
+  let before=get(store,"manifest",base)?
+  let all=Changes(word_map(),strings(),strings())
+  let group=members()
+  for i in 0..names.len {
+    let member=names[i]
+    let raw=records[i]
+    let state=load(raw,member)?
+    if member==key || state.status!="passed" || state.plan.base!=base {
+      return Err(join_bytes("expected a passing member on this base, got ",member))
+    }
+    add_member(group,member,raw[0..64])?
+    // Only changed entries survive this iteration, even on a large tree.
+    let problem=buffer()
+    scratch {
+      match contribution(store,all,before,member,state) {
+        Ok => (),
+        Err(message) => { buf_append(problem,message) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+  }
+  let updates=buffer()
+  buf_append(updates,header())
+  let removed=word_map()
+  let allowed=word_map()
+  let outputs=word_map()
+  let deletions=word_map()
+  let mut paths=Vec[Bytes]()
+  for i in 0..map_len(all.names) { paths.push(map_key(all.names,i)) }
+  let ordered=sorted(paths)
+  for i in 0..ordered.len {
+    let name=ordered[i]
+    let row=text_get(all.rows,map_get(all.names,name))
+    map_put(allowed,name,i)
+    if row=="" then {
+      map_put(deletions,name,map_len(deletions))
+      map_put(removed,encoded(name),1)
+    } else {
+      map_put(outputs,name,map_len(outputs))
+      buf_append(updates,row)
+    }
+  }
+  let manifest=assemble(before,buf_bytes(updates),removed)?
+  let plan=Plan(key,job,base,"","","combine",false,allowed,word_map(),strings(),inputs(),group)
+  let answer=Answer("ready","",outputs,deletions)
+  let state=State(plan,"","",answer,"unverified",digest(manifest)?,strings())
+  fits(state)?
+  Ok(Product(state,manifest))
+}
+
+fn contribution(store:Store,all:Changes,before key:Bytes,state:State)->Result[Unit,Bytes] = {
+  let after=get(store,"manifest",state.candidate)?
+  collect(all,before,after,key,state.answer)
+}
+
+pub fn combine(store:Store,runs key:Bytes)->Result[State,Bytes] = {
+  let job=arg(4)
+  let base=arg(5)
+  if !valid_operation(job) || !valid_id(base) { return Err("invalid job or base ID") }
+  let mut requested=Vec[Bytes]()
+  for i in 6..argc() {
+    if !valid_alias(arg(i)) || arg(i)==key { return Err("expected different existing attempt names") }
+    requested.push(arg(i))
+  }
+  let names=sorted(requested)
+  let mut records=Vec[Bytes]()
+  for i in 0..names.len {
+    if i>0 && names[i-1]==names[i] { return Err("duplicate member attempt") }
+    records.push(invoke("yard-run","read",runs,names[i],"","")?)
+  }
+  let product=reconstruct(store,key,job,base,names,records)?
+  // Installation also validates cross-member directory and link rules.
+  let id=install(store,product.manifest)?
+  if id!=product.state.candidate { return Err("unexpected combined candidate") }
+  verify(store,id)?
+  Ok(product.state)
+}

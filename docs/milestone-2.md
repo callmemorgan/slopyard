@@ -58,7 +58,8 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 | `checkpoint` | `[--note TEXT]` | Capture the whole quiet workspace in the recovery store and remember the last completed checkpoint. |
 | `resume` | `FROM_ATTEMPT [--rebind PROGRAM]...` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
 | `finish` | one JSON answer on stdin, or the arguments below | Record an answer, reconstruct any candidate and run its checks. |
-| `status` | none | Read the latest complete attempt record without waiting for an in-progress check. This looks up historical evidence in RUNS. It does not reverify the store. |
+| `status` | `[--expect EVIDENCE]` | Read the latest complete attempt record without waiting for an in-progress check. Optionally require an exact record digest. This reads historical evidence in RUNS without reverifying the store. |
+| `combine` | `JOB BASE MEMBER MEMBER ...` | Propose the [combined changes](combination.md) of 2 to 64 passing members on the same base. |
 | `retry` | none | Retry preparation or run the entire suite again on the frozen candidate. Return an existing working or terminal record unchanged. |
 | `abandon` | none | End a stranded preparation as interrupted, or record outstanding checks as interrupted. Preserve any frozen candidate. |
 | `recheck` | `FROM_ATTEMPT [--rebind PROGRAM]...` or `FROM_ATTEMPT --check PROGRAM ...` | Verify a completed candidate in a **new** attempt. Reuse the previous pins, or explicitly supply a new complete set of checks. |

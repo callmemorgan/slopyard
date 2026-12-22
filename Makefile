@@ -92,6 +92,7 @@ check-runner: all
 
 check-transfers: check-portable
 	$(PYTHON) tests/composition.py
+	$(PYTHON) tests/combine.py
 	$(PYTHON) tests/offer.py
 	PYTHON="$(PYTHON)" bash tests/slop-attempts.sh "$(SLOP_DIR)"
 

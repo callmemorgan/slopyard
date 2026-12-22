@@ -105,6 +105,11 @@ Partial results remain visible until a retry. A terminal result stays fixed.
 
 ## Recover a stale result
 
+Before selecting a winner, `./dev combine NAME A B` can propose the
+disjoint changes from several passed tasks on the current decision.
+Review the group and check the candidate under a new name. See
+[combining results](combination.md).
+
 If two tasks started together and one has been adopted, the other still
 has its original decision ID. Run `./dev replay NEW PREVIOUS` to try the
 second result on the adopted tree. Use `./dev undo NEW PREVIOUS` to try

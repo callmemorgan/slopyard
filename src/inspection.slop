@@ -1,14 +1,15 @@
 // A generation binds logical roots. Verification independently follows each
 // reference so a matching root digest cannot hide a missing object.
 use adoption.{Decision,decision,check_evidence,pointer}
-use attempt.{State,load,terminal,same_answer,same_paths,Evidence}
+use attempt.{State,load,terminal,same_answer,same_paths,same_plan,Evidence}
+use combination.{reconstruct}
 use host.{invoke}
 use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,inspect_objects}
 use store.{local,get}
 use catalog.{Graph,encode,decode}
 use history.{valid_id}
 use inputs.{same_inputs}
-use attempt_json.{input_fields}
+use attempt_json.{input_fields,member_fields}
 use inspection_json.{Report,report}
 use generation.{manifest,pending,external_checkers}
 
@@ -23,9 +24,10 @@ fn record(state:State,raw:Bytes)->Record = {
   let pins=buffer()
   let fields=buffer()
   input_fields(fields,p.inputs,false)
+  member_fields(fields,p.group)
   for i in 0..map_len(p.checks) { buf_append(pins,text_get(p.pins,i)) }
   Record(p.key,raw,raw[0..64],p.base,state.status,p.parent,p.origin,state.checkpoint,
-         state.candidate,buf_take_bytes(pins),buf_take_bytes(fields))
+         state.candidate,buf_take_bytes(pins),buf_take_bytes(fields),p.derived=="combine")
 }
 
 fn line(dst:Buffer,tag value:Bytes)->Unit = {
@@ -49,27 +51,69 @@ fn checkpoint(area:Objects,id:Bytes,needed:WordMap)->Result[Unit,Bytes] = {
   Ok()
 }
 
-// An attempt has at most one parent. Mark each path with its starting
-// index to detect cycles without recursion or a depth limit.
+// Count references to each record, then peel leaves. A proposal may
+// have several contributors, and several proposals may reuse a result.
+// Each edge is visited twice, without recursion or a depth limit.
 fn lineage(in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
-  let seen=words(rows.len)
+  let count=words(rows.len)
+  let offsets=words(rows.len+1)
+  let mut edges=Vec[usize]()
   for i in 0..rows.len {
-    let mut j=i
-    let mut left=rows.len
-    while j<rows.len && word_get(seen,j)==0 && left>0 decreases left {
-      word_set(seen,j,i+1)
-      let p=rows[j]
-      if p.parent=="" then { j=rows.len }
-      else {
-        if !map_has(index,p.parent) { return Err(missing("parent attempt",p.parent)) }
-        j=map_get(index,p.parent)
+    let row=rows[i]
+    if row.combined then {
+      let group=load(row.raw,row.key)?.plan.group
+      for j in 0..map_len(group.names) {
+        let name=map_key(group.names,j)
+        if !map_has(index,name) { return Err(missing("member attempt",name)) }
+        let from=map_get(index,name)
+        if text_get(group.digests,j)!=rows[from].digest {
+          return Err(join_bytes("member evidence changed for attempt ",name))
+        }
+        edges.push(from)
       }
-      left=left-1
+    } else if row.parent!="" {
+      if !map_has(index,row.parent) { return Err(missing("parent attempt",row.parent)) }
+      edges.push(map_get(index,row.parent))
     }
-    if j<rows.len && word_get(seen,j)==i+1 {
-      return Err(join_bytes("cycle in attempt lineage at ",rows[j].key))
+    word_set(offsets,i+1,edges.len)
+    for j in word_get(offsets,i)..edges.len {
+      let from=edges[j]
+      word_set(count,from,word_get(count,from)+1)
     }
   }
+  let mut order=Vec[usize]()
+  for i in 0..rows.len {
+    if word_get(count,i)==0 { order.push(i) }
+  }
+  for i in 0..rows.len {
+    if i>=order.len { return Err("cycle in attempt lineage") }
+    let row=order[i]
+    for j in word_get(offsets,row)..word_get(offsets,row+1) {
+      let from=edges[j]
+      let left=word_get(count,from)-1
+      word_set(count,from,left)
+      if left==0 { order.push(from) }
+    }
+  }
+  Ok()
+}
+
+// Reconstruct from the verified member records, even if the original
+// workspaces are gone. No validation path may install or repair a tree.
+fn verify_combination(source:Objects,row:Record,in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
+  let claimed=load(row.raw,row.key)?
+  let group=claimed.plan.group
+  let mut keys=Vec[Bytes]()
+  let mut records=Vec[Bytes]()
+  for i in 0..map_len(group.names) {
+    let name=map_key(group.names,i)
+    keys.push(name)
+    records.push(rows[map_get(index,name)].raw)
+  }
+  let result=reconstruct(source.store,row.key,claimed.plan.job,row.base,keys,records)?
+  let actual=result.state
+  if !same_plan(actual.plan,claimed.plan) || !same_answer(actual.answer,claimed.answer) ||
+     actual.candidate!=row.candidate { return Err("combined result differs from its contributors") }
   Ok()
 }
 
@@ -234,6 +278,16 @@ fn graph(input:Graph,runs reader:Bytes,required:WordMap,expected:Bytes,mode:Mode
   lineage(rows,index)?
   for i in 0..rows.len {
     let row=rows[i]
+    if row.combined {
+      let failure=buffer()
+      scratch {
+        match verify_combination(source,row,rows,index) {
+          Ok => (),
+          Err(reason) => { buf_append(failure,reason) }
+        }
+      }
+      if buf_size(failure)>0 { return Err(problem(row.key,buf_take_bytes(failure))) }
+    }
     if row.parent!="" {
       let parent=rows[map_get(index,row.parent)]
       if !related(load(row.raw,row.key)?,load(parent.raw,parent.key)?) {

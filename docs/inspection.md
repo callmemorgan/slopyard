@@ -65,6 +65,11 @@ guess the contents of a lost record.
   `checkpoint` and the original `resumed_from` checkpoint. Parent and
   child can both have advanced since the resume. Yard checks every parent
   edge, rejects cycles and verifies both checkpoint references.
+- For each [combined proposal](combination.md) the report lists
+  `members` with their names and evidence digests. Inspection checks
+  every contributor, follows branching dependencies and reconstructs
+  the exact grant, selected changes and proposed snapshot. It writes
+  nothing to the store and runs no checks.
 - Each namespace counts distinct referenced `blobs`. Its `bytes` counts
   each included manifest and referenced blob once, excluding runner
   metadata and filesystem overhead. `loose_blobs` and

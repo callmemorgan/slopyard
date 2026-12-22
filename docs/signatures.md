@@ -141,7 +141,8 @@ offer ID. A note alone is never proof. `verify-offer` reconstructs the
 ID from stored changes and checks the signature against current policy.
 This works after removing the delivery files or restoring a backup.
 The helper also verifies the origin before checking, rechecking,
-replaying or adopting an incoming result. Local undo remains available
+replaying or adopting an incoming result. This includes signed results
+used in [combined proposals](combination.md). Local undo remains available
 when a signer loses authorization. Existing history stays unchanged.
 
 The project profile and trust files are external to the backup. Keep

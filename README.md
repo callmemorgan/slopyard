@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Combine results](docs/combination.md) from several workers, inspect their joint effect and check the whole tree before making a single adoption decision. The runner retains each contributor's evidence.
 - [Start with a folder](docs/yard-first.md) using `./dev create PROJECT --source FOLDER --check PROGRAM`. Review a frozen result and restore any adopted version without a Git mirror.
 - [Direct handoffs](docs/offers.md) send one result between independent runners without Git or a shared store. Optional [OpenSSH signatures](docs/signatures.md) let the recipient verify the signer and project scope before deciding whether to trust the local candidate.
 - [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Save a [personal profile](docs/private.md#remember-the-selection-outside-the-project) once, then run `./dev private PROFILE save`. Transfer the encrypted history or [export just one version](docs/rotation.md) for another device.

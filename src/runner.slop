@@ -8,15 +8,17 @@ use store.{Store,local,verify}
 use files.{restore}
 use workspace.{save_tree,inherited}
 use projection.{project,transfer}
-use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,
+use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,members,
              outcome,same_answer,same_plan,add_path,fits,serialized}
 use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
+use combination.{combine}
 
 fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
 
-fn creates(op:Bytes)->Bool = derived(op) || op=="propose" || op=="start" || op=="resume" || op=="recheck"
+fn creates(op:Bytes)->Bool = derived(op) || op=="propose" || op=="combine" ||
+  op=="start" || op=="resume" || op=="recheck"
 
 pub fn runner_op(op:Bytes)->Bool = creates(op) || op=="checkpoint" || op=="retry" ||
   op=="abandon" || op=="finish" || op=="status" || op=="clean"
@@ -42,15 +44,19 @@ pub fn run()->Result[Bytes,Bytes] = {
   }
   let op=arg(0)
   if (derived(op) && (argc()<7 || argc()%2!=1)) || (op=="propose" && (argc()<10 || argc()%2!=0)) ||
+     (op=="combine" && (argc()<8 || argc()>70)) ||
      (op=="start" && (argc()<6 || argc()%2!=0)) ||
      ((op=="resume" || op=="recheck") && (argc()<5 || argc()%2!=1)) ||
      (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
      (op=="checkpoint" && argc()!=4 && argc()!=6) ||
-     ((op=="status" || op=="retry" || op=="abandon") && argc()!=4) { return Err("invalid attempt arguments") }
+     (op=="status" && argc()!=4 && (argc()!=6 || arg(4)!="--expect" || !valid_id(arg(5)))) ||
+     ((op=="retry" || op=="abandon") && argc()!=4) { return Err("invalid attempt arguments") }
   if op=="status" {
     // A complete old or new record is readable even while a check is running.
     let record=invoke("yard-run","read",arg(2),arg(3),"","")?
-    return Ok(render(load(record,arg(3))?))
+    let state=load(record,arg(3))?
+    if argc()==6 && record[0..64]!=arg(5) { return Err("attempt evidence changed") }
+    return Ok(render(state))
   }
   if creates(op) {
     let store=local(arg(1))
@@ -167,7 +173,7 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
     i=i+2
   }
   if map_len(files.names)>0 && map_len(checks)==0 { return Err("inputs require checks") }
-  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files))
+  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files,members()))
 }
 
 // Only immutable snapshots and the selected parent observation are
@@ -175,6 +181,7 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
 // execution still happen under the lock, after the first durable write.
 fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
   if op=="propose" { return propose(store,key) }
+  if op=="combine" { return combine(store,runs,key) }
   if op=="start" {
     let p=plan(key)?
     verify(store,p.base)?
@@ -188,7 +195,7 @@ fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
   verify(store,p.base)?
   verify(local(join_bytes(runs,"/.checkpoints")),source.checkpoint)?
   let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -324,7 +331,7 @@ fn recheck(store:Store,key:Bytes,parent:Parent)->Result[State,Bytes] = {
   verify(store,prior.candidate)?
   let p=prior.plan
   let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
   Ok(State(next,"","",prior.answer,"checking",prior.candidate,strings()))
 }
 
@@ -341,7 +348,7 @@ fn derive(store:Store,key op:Bytes,parent:Parent)->Result[State,Bytes] = {
   let replacement=if op=="undo" then p.base else prior.candidate
   let change=transfer(store,original,replacement,base,names)?
   let next=Plan(key,job,base,p.key,"",op,false,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs)
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
   Ok(State(next,"","",a,"checking",change.id,strings()))
@@ -365,7 +372,7 @@ fn propose(store:Store,key:Bytes)->Result[State,Bytes] = {
   }
   if map_len(allowed)==0 { return Err("proposal requires --allow PATH") }
   let message=note(i)?
-  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs())
+  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs(),members())
   let names=paths(allowed)
   let change=transfer(store,before,after,base,names)?
   let a=Answer("ready",message,change.outputs,change.deletions)
@@ -397,8 +404,9 @@ fn abandon(state:State)->Result[State,Bytes] = {
 fn issue(loc:Location,op key record:Bytes)->Result[State,Bytes] = {
   let request=load(read_input(65536,"attempt")?,key)?
   let p=request.plan
-  if op=="propose" {
-    if p.derived!="proposal" { return Err("invalid proposal request") }
+  if op=="propose" || op=="combine" {
+    let expected=if op=="combine" then "combine" else "proposal"
+    if p.derived!=expected { return Err("invalid proposal request") }
     if record=="" {
       persist(request)?
       return Ok(request)
@@ -420,7 +428,7 @@ fn issue(loc:Location,op key record:Bytes)->Result[State,Bytes] = {
   // Keep the exact recorded origin. The parent may have checkpointed
   // again since this interrupted preparation.
   let plan=if op=="start" then p
-           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs)
+           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs,members())
   if !same_plan(prior.plan,plan) { return Err("different request for existing attempt") }
   materialize(loc,prior,true)
 }
