@@ -5,6 +5,8 @@ different local files and its own checks. An **offer** carries the changed
 paths, the old state each one expects and the proposed replacement bytes.
 It works offline, after cleanup, and without a shared store or history.
 The receiver can review the exact local result before executing anything.
+To require a signer as well as the expected ID, configure a
+[signed exchange](signatures.md) in the trusted project profile.
 
 Use a [backup](recovery.md) for disaster recovery, a [pack](pack.md)
 for updates to a private backup vault, and an offer to share selected
@@ -120,12 +122,15 @@ expected=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])' < "$
   candidate. The sender's verdict never crosses the boundary. Identical
   changes produce identical bytes, even with different checkers or
   histories. No-op selections are omitted. An empty offer is refused.
-- `yard receive STORE RUNS NAME JOB BASE FILE --expect OFFER_ID`
+- `yard receive STORE RUNS NAME JOB BASE FILE --expect OFFER_ID [--proof TEXT]`
   checks the file ID and compares **all** changed paths against BASE
   before installing any replacement. An overlap reports the path in
   hex and leaves the name free. Even a mode-only difference counts.
   There is no line merge. Each directory needs its own entry. Removing
   a directory with an unmentioned child fails the tree check.
+- A local adapter can record opaque evidence in `--proof`. The native
+  command checks the note's encoding and size only. It assigns no
+  authority to that evidence. Exporting the proposal again omits it.
 - The receiver records a [proposal](composition.md) with the offer ID
   in its note. Redelivering the same proposal is idempotent. No workspace
   is opened and no checker travels with the file. The ordinary v1 and v2

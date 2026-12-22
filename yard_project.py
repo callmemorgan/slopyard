@@ -40,6 +40,7 @@ class Project:
     inputs: dict[str, Path]
     templates: dict[bytes, str]
     timeout: int
+    offers: dict | None
 
     def capture(self, yard, store, tree):
         flags = [arg for name, digest in self.templates.items() for arg in ("--template", name, digest)]
@@ -65,7 +66,7 @@ def load(filename, *, needs_checks):
     data = json.loads(config.read_text(encoding="utf-8"), object_pairs_hook=unique)
     required = {"type", "runner", "checks"}
     if (not isinstance(data, dict) or not required <= data.keys()
-            or data.keys() - required - {"source", "mirror", "templates", "check_timeout_seconds", "inputs"}
+            or data.keys() - required - {"source", "mirror", "templates", "check_timeout_seconds", "inputs", "offers"}
             or ("mirror" in data) == ("source" in data)
             or data["type"] != "yard.project.v1"):
         raise ValueError("expected yard.project.v1 with runner, checks and exactly one of source or mirror")
@@ -114,7 +115,12 @@ def load(filename, *, needs_checks):
     seconds = data.get("check_timeout_seconds", 30)
     if type(seconds) is not int or not 1 <= seconds <= 3600:
         raise ValueError("check_timeout_seconds must be an integer from 1 to 3600")
-    return Project(root, git, runner, checks, inputs, pins, seconds)
+    policy = None
+    if "offers" in data:
+        import yard_offer
+
+        policy = yard_offer.policy(data["offers"], local, root, runner)
+    return Project(root, git, runner, checks, inputs, pins, seconds, policy)
 
 
 def create(args, yard):

@@ -129,6 +129,20 @@ class Exchange(unittest.TestCase):
         self.assertEqual(inverse["candidate"], self.base)
         self.assertTrue(record("inspect", self.store, self.runs)["complete"])
 
+    def test_adapter_proof_is_bounded_local_data(self):
+        self.publish()
+        shipped = record("offer", self.before, self.jobs, "send", self.offer)
+        args = ("receive", self.store, self.runs, "new", "job", self.base, self.offer,
+                "--expect", shipped["id"], "--proof")
+        for text in (b"", b"\xff", b"X" * 4096, b'"' * 2090):
+            run(YARD, *args, text, code=1)
+            self.assertFalse((self.runs / "new").exists())
+        result = record(*args, "receiver-only\nquoted \"proof\"")
+        self.assertEqual(result["status"], "unverified")
+        run(YARD, *args, "different", code=1)
+        exported = record("offer", self.store, self.runs, "new", self.root / "again")
+        self.assertEqual(exported, shipped)
+
     def test_conflict_is_detected_before_import(self):
         self.publish()
         shipped = record("offer", self.before, self.jobs, "send", self.offer)

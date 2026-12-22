@@ -47,7 +47,9 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev recheck NEW PREVIOUS --refresh-inputs
 ./dev replay | undo NEW PREVIOUS
 ./dev offer ATTEMPT FILE [--dry-run]       # send selected changes only
-./dev receive NAME FILE --expect OFFER_ID  # data-only proposal
+./dev sign ATTEMPT FILE --expect OFFER_ID  # detached FILE.sig for a configured project
+./dev receive NAME FILE --expect OFFER_ID [--from SIGNER]
+./dev verify-offer NAME                    # current project signing policy
 ./dev review NAME [--restore DEST]
 ./dev check NEW NAME --trust CANDIDATE     # explicitly run local checks
 ./dev adopt NAME
@@ -318,10 +320,11 @@ def project_task(name):
     if actual != trusted_checks() or not state["job"].startswith("yard/"):
         raise SystemExit("dev: expected a Yard task with the current project checks")
     check_locations(state)
+    authorize_origin(state)
     return state
 
 
-def inherited(name, *, github=False, refresh=False):
+def inherited(name, *, github=False, refresh=False, undo=False):
     """Bind a task's checker pins, in order, to the current trusted programs.
 
     The paths may differ after the checkout moves. The digests may not, and
@@ -330,6 +333,8 @@ def inherited(name, *, github=False, refresh=False):
     local = state["job"].startswith("yard/") and state.get("derivation") != "proposal"
     if not local or (state["job"].startswith(GITHUB_JOB) and not github):
         raise SystemExit("dev: expected a local Yard task, check imports with ./dev github check")
+    if not undo:
+        authorize_origin(state)
     current = trusted_checks()
     if [c["sha256"] for c in state["checks"]] != [digest for _, digest in current]:
         raise SystemExit("dev: expected a Yard task with the current project checks")
@@ -352,7 +357,74 @@ def local_offer(task):
     if not (isinstance(note, dict) and note.get("type") == "offer.v1"
             and isinstance(note.get("id"), str) and re.fullmatch("[0-9a-f]{64}", note["id"])):
         raise SystemExit("dev: missing offer identity")
-    return note["id"]
+    return note
+
+
+def offer_policy():
+    if not PROJECT or not PROJECT.offers:
+        raise SystemExit("dev: this operation requires an offers policy in a trusted project profile")
+    return PROJECT.offers
+
+
+def exact_offer(name, expected):
+    # Recompute the offer from the immutable local base and candidate.
+    # An ID written into a note alone provides no binding to those bytes.
+    with tempfile.TemporaryDirectory() as directory:
+        plan = record("offer", name, Path(directory) / "preview", "--dry-run")
+    if plan["id"] != expected:
+        raise SystemExit("dev: offer ID differs from the selected changes")
+
+
+def authenticate(task, *, required=False):
+    note = local_offer(task)
+    if not required and "proof" not in note and not (PROJECT and PROJECT.offers):
+        return None
+    policy = offer_policy()
+    import yard_offer
+
+    exact_offer(task["attempt"], note["id"])
+    return yard_offer.verify(policy, note["id"], note.get("proof"))
+
+
+def authorize_origin(task):
+    # A new observation or replay cannot shed the original policy. Undo
+    # is a local reversal and stays possible after removing a signer.
+    seen = set()
+    while not task["job"].startswith(GITHUB_JOB):
+        if task.get("derivation") == "proposal":
+            authenticate(task)
+            return
+        if task.get("derivation") == "undo" or not task["from"]:
+            return
+        if task["attempt"] in seen:
+            raise SystemExit("dev: cyclic task history")
+        seen.add(task["attempt"])
+        task = record("status", task["from"])
+
+
+def sign_offer(name, filename, expected):
+    policy = offer_policy()
+    import yard_offer
+
+    task = project_task(name)
+    if task["status"] != "passed":
+        raise SystemExit("dev: sign a passing local result")
+    exact_offer(name, expected)
+    writer = (ROOT / "yard").resolve().with_name("yard-io")
+    return yard_offer.sign(policy, expected, handoff_path(filename), writer, STORE)
+
+
+def receive_offer(name, filename, expected, signer=None):
+    path = handoff_path(filename)
+    extra = []
+    if signer is not None or (PROJECT and PROJECT.offers):
+        policy = offer_policy()
+        import yard_offer
+
+        extra = ["--proof", yard_offer.incoming(policy, expected, signer, path)]
+    active = record("current")
+    return record("receive", name, "yard/" + active["id"], active["snapshot"], path,
+                  "--expect", expected, *extra)
 
 
 def handoff_path(value):
@@ -383,7 +455,7 @@ def review(name, destination=None):
         raise SystemExit("dev: use ./dev github diff for a GitHub proposal")
     if not task["candidate"]:
         raise SystemExit("dev: expected a frozen candidate")
-    offer = local_offer(task) if task.get("derivation") == "proposal" else None
+    offer = local_offer(task) if task.get("derivation") == "proposal" else {}
     changes = []
     for line in yard("diff", STORE, task["base"], task["candidate"]).splitlines():
         change = json.loads(line)
@@ -394,26 +466,28 @@ def review(name, destination=None):
         changes.append(change)
     if destination is not None:
         yard("restore", STORE, task["candidate"], handoff_path(destination))
-    return {"type": "review.v1", "offer": offer, "attempt": name, "status": task["status"],
+    return {"type": "review.v1", "offer": offer.get("id"), "has_proof": "proof" in offer,
+            "attempt": name, "status": task["status"],
             "base": task["base"], "candidate": task["candidate"],
             "changes": changes}
 
 
 def check_offer(name, previous, trusted):
     task = record("status", previous)
-    offer = local_offer(task)
+    offer = local_offer(task)["id"]
     if trusted != task["candidate"]:
         raise SystemExit("dev: --trust must name the reviewed local candidate")
     active = record("current")
     if task["base"] != active["snapshot"] or task["job"] != "yard/" + active["id"]:
         raise SystemExit("dev: Yard advanced, receive the offer under a fresh name and review again")
+    authenticate(task)
     flags = [arg for program in CHECKS for arg in ("--check", program)]
     checked = record("recheck", name, previous, *flags, *input_flags())
     return {**checked, "offer": offer}
 
 
 def derive(op, name, source):
-    previous, flags = inherited(source, github=True)
+    previous, flags = inherited(source, github=True, undo=op == "undo")
     if previous["status"] != "passed":
         raise SystemExit("dev: expected a passed source")
     current = record("current")
@@ -719,10 +793,12 @@ def main(op, *args):
         return evidence(*args)
     if op == "offer" and len(args) in (2, 3) and args[1]:
         return record("offer", args[0], handoff_path(args[1]), *args[2:])
-    if op == "receive" and len(args) == 4 and args[1] and args[2] == "--expect":
-        active = record("current")
-        return record("receive", args[0], "yard/" + active["id"], active["snapshot"],
-                      handoff_path(args[1]), "--expect", args[3])
+    if op == "sign" and len(args) == 4 and args[2] == "--expect":
+        return sign_offer(args[0], args[1], args[3])
+    if op == "receive" and (len(args) == 4 or (len(args) == 6 and args[4] == "--from")) and args[2] == "--expect":
+        return receive_offer(args[0], args[1], args[3], args[5] if len(args) == 6 else None)
+    if op == "verify-offer" and len(args) == 1:
+        return authenticate(record("status", args[0]), required=True)
     if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
         return review(args[0], args[2] if len(args) == 3 else None)
     if op == "check" and len(args) == 4 and args[2] == "--trust":
@@ -751,6 +827,8 @@ def main(op, *args):
         return derive(op, *args)
     if args and (op == "retry" or (op == "finish" and (len(args) == 1 or args[1] == "ready"))):
         task = record("status", args[0])
+        if task["status"] == "checking":
+            authorize_origin(task)
         if task.get("inputs") and task["status"] in ("working", "checking"):
             check_locations(task)
     if op == "finish" and len(args) == 1:
@@ -775,7 +853,7 @@ if __name__ == "__main__":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
-                                  "evidence", "private", "offer", "receive", "review", "restore")
+                                  "evidence", "private", "offer", "receive", "review", "restore", "verify-offer")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"

@@ -84,8 +84,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # The compatibility check builds the original v1 reader.
       - run: make toolchain
-      - name: Install age for the private configuration tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age
+      - name: Install age and OpenSSH for private history and signed offers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age openssh-client
       - run: make check
       - run: make check-v1 check-git check-dev
       - name: Read the committed source into Yard and verify the mirror

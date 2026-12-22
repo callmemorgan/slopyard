@@ -14,7 +14,7 @@ use catalog.{decimal,child}
 use attempt_json.{quote}
 
 pub fn offer_usage()->Bytes =
-  "yard offer STORE RUNS ATTEMPT FILE [--dry-run]\nyard receive STORE RUNS NAME JOB BASE FILE --expect OFFER_ID\n"
+  "yard offer STORE RUNS ATTEMPT FILE [--dry-run]\nyard receive STORE RUNS NAME JOB BASE FILE --expect OFFER_ID [--proof TEXT]\n"
 
 fn magic()->Bytes = "yard-offer-v1\n"
 fn limit()->usize = 64*1024*1024
@@ -205,7 +205,20 @@ fn receive(store:Store,runs key job base path expected:Bytes)->Result[Bytes,Byte
   if !valid_operation(job) || !valid_id(base) || !valid_id(expected) { return Err(offer_usage()) }
   let data=read(path,limit())?
   if !starts_with(data,0,magic()) || digest(data)?!=expected { return Err("unexpected offer ID or format") }
-  let note=join_bytes(join_bytes("{\"type\":\"offer.v1\",\"id\":\"",expected),"\"}")
+  // Only the local adapter may supply evidence. Treat it as opaque data.
+  // It can never change the incoming verdict or the offer's identity.
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"offer.v1\",\"id\":")
+  quote(dst,expected)
+  if argc()==11 {
+    let proof=arg(10)
+    if proof=="" || proof.len>4096 || utf8_error(proof)!=proof.len { return Err("invalid offer proof") }
+    buf_append(dst,",\"proof\":")
+    quote(dst,proof)
+  }
+  buf_push(dst,125)
+  let note=buf_take_bytes(dst)
+  if note.len>4096 { return Err("offer proof exceeds the 4096 byte note limit") }
   let proposal=apply(store,key,job,base,data,note)?
   // Use the ordinary locked proposal transition. The receiver chooses
   // the plan. No path, executable, note or job from a remote runner can
@@ -221,7 +234,7 @@ pub fn offer_command()->Result[Bytes,Bytes] = {
   if arg(0)=="offer" && (argc()==5 || (argc()==6 && arg(5)=="--dry-run")) {
     return send(store,arg(2),arg(3),arg(4),argc()==6)
   }
-  if arg(0)=="receive" && argc()==9 && arg(7)=="--expect" {
+  if arg(0)=="receive" && (argc()==9 || (argc()==11 && arg(9)=="--proof")) && arg(7)=="--expect" {
     return receive(store,arg(2),arg(3),arg(4),arg(5),arg(6),arg(8))
   }
   Err(offer_usage())

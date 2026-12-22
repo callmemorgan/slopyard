@@ -134,6 +134,12 @@ check-git: all
 
 check-local: all
 	$(PYTHON) tests/yard_first.py
+	$(PYTHON) tests/signatures.py
+
+.PHONY: check-signatures
+check-signatures: all
+	@command -v ssh-keygen >/dev/null || { echo 'Install ssh-keygen for check-signatures.' >&2; exit 1; }
+	$(PYTHON) tests/signatures.py
 
 check-dev: all check-local
 	$(PYTHON) tests/dev.py

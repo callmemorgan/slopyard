@@ -87,6 +87,7 @@ directory for a profile named `project.json`.
 | `checks` | A nonempty, ordered array of distinct executable paths outside the source and runner. |
 | `inputs` | Optional map from [verification roles](evidence.md) to non-secret files outside the source and runner. Each check receives `YARD_INPUT_NAME` for each declared name. |
 | `templates` | Optional map from exact relative `.env.example` paths to approved lowercase SHA-256 digests. |
+| `offers` | Optional [signing and verification policy](signatures.md) for direct handoffs. |
 | `check_timeout_seconds` | Optional integer from 1 through 3600. The default is 30 per program. |
 
 Each [check](milestone-2.md#checks-and-results) runs from its own clean

@@ -16,7 +16,7 @@ TEMPLATE = b"EXAMPLE=\n"
 PIN = hashlib.sha256(TEMPLATE).hexdigest()
 
 
-class LocalProject(unittest.TestCase):
+class ProjectCase(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
@@ -72,6 +72,8 @@ class LocalProject(unittest.TestCase):
         self.dev("checkpoint", name)
         return self.dev("finish", name, fail=value != "desired")
 
+
+class LocalProject(ProjectCase):
     def test_from_folder_to_restored_decision(self):
         seed = self.create()
         self.assertEqual(self.site.stat().st_mode & 0o777, 0o700)
