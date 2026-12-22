@@ -2,7 +2,7 @@
 // install an intermediate tree, inherit a verdict or choose a winner.
 use history.{entry,header,valid_id}
 use projection.{encoded,sorted,assemble}
-use store.{Store,get,install,verify}
+use store.{Store,layout,install,verify}
 use inputs.{inputs}
 use host.{invoke}
 use receipt.{valid_alias,valid_operation}
@@ -68,7 +68,7 @@ pub type Product = {state:State,manifest:Bytes}
 // store. The full record digest binds each contributor and its checks.
 pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records:Vec[Bytes])->Result[Product,Bytes] = {
   if names.len<2 || names.len>64 || names.len!=records.len { return Err("expected 2 to 64 members") }
-  let before=get(store,"manifest",base)?
+  let before=layout(store,base)?
   let all=Changes(word_map(),strings(),strings())
   let group=members()
   for i in 0..names.len {
@@ -119,7 +119,7 @@ pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records
 }
 
 fn contribution(store:Store,all:Changes,before key:Bytes,state:State)->Result[Unit,Bytes] = {
-  let after=get(store,"manifest",state.candidate)?
+  let after=layout(store,state.candidate)?
   collect(all,before,after,key,state.answer)
 }
 
@@ -138,6 +138,10 @@ pub fn combine(store:Store,runs key:Bytes)->Result[State,Bytes] = {
     if i>0 && names[i-1]==names[i] { return Err("duplicate member attempt") }
     records.push(invoke("yard-run","read",runs,names[i],"","")?)
   }
+  // A successful union preserves every changed file. Verify the full
+  // base here and all replacements in the installer below. The recovery
+  // inspector instead verifies the entire store's set of file contents.
+  verify(store,base)?
   let product=reconstruct(store,key,job,base,names,records)?
   // Installation also validates cross-member directory and link rules.
   let id=install(store,product.manifest)?

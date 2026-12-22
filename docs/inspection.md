@@ -75,6 +75,12 @@ guess the contents of a lost record.
   metadata and filesystem overhead. `loose_blobs` and
   `unreferenced_snapshots` count excluded objects. These counts confer no
   permission to delete anything.
+- Every scan validates the identity and structure of each required
+  manifest. It verifies link targets at every referring path, including
+  when the same bytes are also a regular file. It collects a distinct
+  set of referenced payload IDs per store and checks all those bytes
+  before returning a report. No cache survives the command. A matching
+  source blob never substitutes for a missing or damaged checkpoint.
 - `attempts` contains names, record digests, statuses, source and recovery
   references, parent names and ordered checker `pins`. For declared
   [verification inputs](evidence.md) it includes names, SHA-256 values

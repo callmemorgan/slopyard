@@ -358,6 +358,23 @@ int yard_validate(int blobs, int fd, const char *id)
     free(data);
     return ok ? 0 : failure;
 }
+
+/* A stopped-store scan verifies the union of referenced file contents
+ * separately. Link validity depends on each individual path's depth,
+ * even when several entries refer to the very same payload. */
+int yard_layout(int blobs, int snapshots, const char *id)
+{
+    char *data = NULL;
+    struct entry *entries = NULL;
+    size_t count = 0;
+    bool ok = valid_id(id) && object(snapshots, id, -1, &data) && parse(data, &entries, &count);
+    for (size_t i = 0; ok && i < count; i++)
+        if (entries[i].kind == 'l' || entries[i].kind == 'p')
+            ok = apply(blobs, &entries[i], -1, NULL);
+    free(entries);
+    free(data);
+    return ok ? 0 : failure;
+}
 #else
 static bool recover(int store, int blobs, struct entry *entries, size_t count, char *dest)
 {

@@ -99,6 +99,7 @@ check-transfers: check-portable
 check-inspect: check-inventory check-portable
 check-inventory: all
 	$(PYTHON) tests/inspect_runner.py
+	$(PYTHON) tests/verification.py
 check-portable: all
 	$(PYTHON) tests/portable.py
 	$(PYTHON) tests/inputs.py

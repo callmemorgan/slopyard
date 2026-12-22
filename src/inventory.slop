@@ -3,7 +3,7 @@
 use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot}
 use history.{valid_id,header,entry}
 use receipt.{valid_alias}
-use store.{Store,local,get}
+use store.{Store,local,layout,check_contents}
 use host.{invoke}
 
 pub type Layout = {keys:WordMap,has_checkpoints:Bool}
@@ -85,8 +85,8 @@ pub fn read_attempt(runs key op:Bytes)->Result[Bytes,Bytes] = {
   Ok(raw)
 }
 
-// Names are in raw byte order. Directory entries give the sizes, but
-// only the independent v1 reader can establish content integrity.
+// Names are in raw byte order. These sizes alone cannot establish
+// integrity. The scan verifies manifests and their referenced contents.
 fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
   let t=children(path,true)?
   let result=word_map()
@@ -113,7 +113,7 @@ pub fn objects(root:Bytes,log archive:Bool)->Result[Objects,Bytes] = {
 }
 
 fn include_manifest(area:Objects,id:Bytes,used:WordMap)->Result[Unit,Bytes] = {
-  let data=get(area.store,"manifest",id)?
+  let data=layout(area.store,id)?
   let mut pos=header().len
   while pos<data.len decreases data.len-pos {
     let row=entry(data,pos)
@@ -160,6 +160,9 @@ pub fn inspect_objects(area:Objects,needed:WordMap)->Result[Contents,Bytes] = {
       if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
     }
   }
+  // Share only within this scan of this storage area. Unreferenced
+  // objects still receive no integrity verdict.
+  check_contents(area.store,used)?
   let bytes=total(kept,total(used,0)?)?
   Ok(Contents(kept,used,bytes,map_len(area.blobs)-map_len(used),map_len(area.manifests)-map_len(kept)))
 }

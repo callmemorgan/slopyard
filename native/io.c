@@ -9,6 +9,7 @@
 #include <sys/resource.h>
 
 int yard_validate(int blobs, int fd, const char *id);
+int yard_layout(int blobs, int snapshots, const char *id);
 char yard_link_kind(const char *target, size_t depth);
 
 static void init(const char *store, const char *root)
@@ -429,8 +430,44 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
     free(lines);
 }
 
+/* The caller supplies distinct IDs from verified layouts in one store.
+ * Never cache them across calls or across source/checkpoint namespaces. */
+static void check_contents(int blobs)
+{
+    size_t count = 0;
+    char line[66];
+    while (fgets(line, sizeof line, stdin)) {
+        if (strlen(line) != 65 || line[64] != '\n' || strspn(line, "0123456789abcdef") != 64)
+            errx(1, "invalid blob list");
+        line[64] = 0;
+        if (!present(blobs, line))
+            errx(3, "missing blob %s", line);
+        count++;
+    }
+    if (ferror(stdin))
+        err(1, "read blob list");
+    printf("%zu\n", count);
+}
+
 int main(int argc, char **argv)
 {
+    if ((argc == 4 && !strcmp(argv[1], "layout")) || (argc == 3 && !strcmp(argv[1], "check-contents"))) {
+        int store = directory(AT_FDCWD, argv[2]);
+        int blobs = directory(store, "blobs");
+        if (argc == 4) {
+            int snapshots = directory(store, "snapshots");
+            int code = yard_layout(blobs, snapshots, argv[3]);
+            if (code)
+                errx(code, "invalid snapshot layout or link");
+            close(snapshots);
+            puts(argv[3]);
+        } else {
+            check_contents(blobs);
+        }
+        close(blobs);
+        close(store);
+        return fflush(stdout) || ferror(stdout) ? 1 : 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "pack-check")) {
         const char *leaf;
         close(yard_destination(argv[3], argv[2], &leaf));
