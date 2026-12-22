@@ -89,6 +89,7 @@ check-runner: all
 	$(PYTHON) tests/attempts.py
 	$(PYTHON) tests/runner.py
 	$(PYTHON) tests/adoption.py
+	$(PYTHON) tests/live_queue.py
 
 check-transfers: check-portable
 	$(PYTHON) tests/composition.py

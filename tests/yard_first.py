@@ -128,6 +128,38 @@ class LocalProject(ProjectCase):
         self.assertEqual(self.dev("restore", "again", project=path)["snapshot"], edit["candidate"])
         self.assertEqual((self.tmp / "again/value").read_text(), "desired\n")
 
+    def test_queue_follows_the_decision_when_bytes_repeat(self):
+        self.check.write_text('#!/bin/sh\nset -eu\nread -r v < value\n'
+                              'echo ran >> "$WITNESS"\ntest "$v" != undesired\n')
+        first = self.create()
+        self.change("a")
+        self.change("b")
+        self.change("fail", "undesired")
+        self.dev("start", "pending", "value")
+        self.dev("checkpoint", "pending")
+        self.witness.unlink()
+        report = self.dev("queue", "--overlaps")
+        self.assertEqual(report["current"], {"passed": ["a", "b"], "open": ["pending"],
+                                              "unresolved": ["fail"], "proposals": []})
+        self.assertEqual(report["overlaps"][0]["path"], "value")
+        self.assertEqual(report["overlaps"][0]["attempts"], ["a", "b"])
+        self.assertFalse(self.witness.exists())
+        self.dev("adopt", "a")
+        self.dev("undo", "undo", "a")
+        latest = self.dev("adopt", "undo")
+        self.assertEqual(latest["snapshot"], first["snapshot"])
+        self.check.unlink()
+        self.policy.unlink()
+        self.source.rename(self.tmp / "offline")
+        info = self.dev("queue", "--overlaps")
+        self.assertEqual(info["overlaps"], [])
+        self.assertEqual(info["current"]["passed"], [])
+        cases = {item["attempt"]: item for item in info["attempts"]}
+        self.assertEqual(cases["undo"]["basis"], "selected")
+        self.assertTrue(cases["pending"]["checkpointed"])
+        self.assertTrue(all(cases[key]["basis"] == "older" for key in ("a", "b", "pending")))
+        self.assertNotIn("changes", cases["a"])
+
     def test_combine_reviews_one_decision_and_can_undo_all_changes(self):
         self.check.write_text('#!/bin/sh\nset -eu\ntest -s value\necho ran >> "$WITNESS"\n')
         seed = self.create()
@@ -139,6 +171,7 @@ class LocalProject(ProjectCase):
         self.dev("clean", "b")
         self.witness.unlink()
         proposal = self.dev("combine", "together", "b", "a")
+        self.assertEqual(self.dev("queue")["current"]["proposals"], ["together"])
         self.assertEqual(self.dev("combine", "together", "a", "b"), proposal)
         self.assertEqual(proposal["derivation"], "combine")
         self.assertEqual(proposal["status"], "unverified")

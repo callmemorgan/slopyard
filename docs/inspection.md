@@ -1,5 +1,7 @@
 # Inspect a runner for recovery
 
+Use the [live work queue](queue.md) to observe tasks while workers are active.
+
 Milestone 3a.1 gives a replacement worker a way to check what survived.
 It answers three separate questions.
 

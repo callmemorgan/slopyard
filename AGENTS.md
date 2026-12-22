@@ -17,6 +17,9 @@ had never existed and humans had never written software?”
   fixed outputs. Check the verdict and inspect the result before choosing
   it with `./dev adopt NAME`. Retain the working directory if it contains
   unfinished work. Checkpoints include scratch files and are unencrypted.
+- `./dev queue --overlaps` lists actual path conflicts on the active
+  decision. To take several results together, [combine](docs/combination.md)
+  and check them before adopting any of the individual answers.
 - Keep [private configuration](docs/private.md) in a separate encrypted
   vault. Never use real credentials in fixtures. `make check-private`
   exercises age, recovery and a disposable public mirror.

@@ -105,6 +105,10 @@ Partial results remain visible until a retry. A terminal result stays fixed.
 
 ## Recover a stale result
 
+While work is running, `./dev queue` lists attempts on the current and
+earlier decisions. Use [`./dev queue --overlaps`](queue.md) to compare
+the changed paths of passing candidates.
+
 Before selecting a winner, `./dev combine NAME A B` can propose the
 disjoint changes from several passed tasks on the current decision.
 Review the group and check the candidate under a new name. See

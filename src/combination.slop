@@ -39,7 +39,6 @@ fn take(all:Changes,owner path row:Bytes,index names:WordMap)->Result[Unit,Bytes
 fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
   let outs=paths(a.outputs)
   let dels=paths(a.deletions)
-  let start=map_len(all.names)
   let mut removed=0
   let mut i=header().len
   let mut j=i
@@ -58,8 +57,14 @@ fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
     if order!=0 { j=right.next }
   }
   if removed!=map_len(dels) { return Err("member deletion does not match the base") }
-  if map_len(all.names)==start { return Err(join_bytes("no changes in member ",key)) }
   Ok()
+}
+
+// A live query can report declarations which turned out to be no-ops.
+pub fn changed_paths(store:Store,before:Bytes,state:State)->Result[WordMap,Bytes] = {
+  let all=Changes(word_map(),strings(),strings())
+  collect(all,before,layout(store,state.candidate)?,state.plan.key,state.answer)?
+  Ok(all.names)
 }
 
 pub type Product = {state:State,manifest:Bytes}
@@ -120,7 +125,10 @@ pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records
 
 fn contribution(store:Store,all:Changes,before key:Bytes,state:State)->Result[Unit,Bytes] = {
   let after=layout(store,state.candidate)?
-  collect(all,before,after,key,state.answer)
+  let start=map_len(all.names)
+  collect(all,before,after,key,state.answer)?
+  if map_len(all.names)==start { return Err(join_bytes("no changes in member ",key)) }
+  Ok()
 }
 
 pub fn combine(store:Store,runs key:Bytes)->Result[State,Bytes] = {

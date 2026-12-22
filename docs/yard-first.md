@@ -51,6 +51,7 @@ printf 'ready\n' > "$work/answer"
 printf 'experiment\n' > "$work/scratch"
 project_dev checkpoint solve --note "first solution"
 project_dev finish solve
+project_dev queue --overlaps
 project_dev clean solve
 project_dev review solve --restore "$lab/review"
 test ! -e "$lab/review/scratch"

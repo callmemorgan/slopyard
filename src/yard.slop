@@ -12,6 +12,7 @@ use retention.{retention}
 use private.{private_command,private_usage}
 use pack.{pack_command,pack_usage}
 use offer.{offer_command,offer_usage}
+use queue.{queue}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -30,6 +31,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard finish STORE RUNS ATTEMPT ready [--output PATH | --delete PATH]... [--note TEXT]\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT partial|interrupted|report|infeasible [--note TEXT]\n")
   buf_append(dst,"yard status STORE RUNS ATTEMPT [--expect EVIDENCE]\n")
+  buf_append(dst,"yard queue STORE RUNS [--overlaps]\n")
   buf_append(dst,"yard retry STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM | --check PROGRAM]... [--input NAME=/FILE]...\n")
@@ -58,6 +60,7 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()==1 && arg(0)=="--help" { return Ok(usage()) }
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
+  if op=="queue" { return queue() }
   if op=="private" { return private_command() }
   if op=="offer" || op=="receive" { return offer_command() }
   if op=="pack" || op=="unpack" { return pack_command() }

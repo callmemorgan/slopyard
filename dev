@@ -33,6 +33,7 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev --runner RESTORED_DIR OPERATION ...   # local operations on a restored pair
 ./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
+./dev queue [--overlaps]                 # live attempt observations
 ./dev restore DEST [--decision ID]         # new directory from adopted source
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
 ./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]
@@ -76,7 +77,7 @@ if PACKAGED:
 yard-project --project DIR_OR_PROFILE OPERATION ...
 
 Project commands
-    current, history, restore DEST [--decision ID]
+    current, history, queue [--overlaps], restore DEST [--decision ID]
     start NAME PATH..., checkpoint NAME, finish NAME, status NAME, clean NAME
     combine NAME MEMBER MEMBER ..., review NAME [--restore DEST], evidence NAME, adopt NAME
     resume, retry, abandon, recheck, replay, undo
@@ -498,6 +499,55 @@ def restore_source(destination, decision=None):
     return {**selected, "destination": str(path)}
 
 
+def display_path(change):
+    try:
+        change["path"] = bytes.fromhex(change["path_hex"]).decode("utf-8")
+    except UnicodeDecodeError:
+        change["path"] = None
+    return change
+
+
+def queue(*flags):
+    """Classify exact decision IDs, including jobs on a since-reverted snapshot."""
+    result = record("queue", *flags)
+    job = "yard/" + result["decision"]
+    current = {"open": [], "proposals": [], "passed": [], "unresolved": []}
+    for row in result["attempts"]:
+        name = row["attempt"]
+        if row["status"] == "unknown":
+            basis = "unknown"
+        elif name == result["selected"]:
+            basis = "selected"
+        elif row["job"] == job and row["base"] == result["snapshot"]:
+            basis = "current"
+            if not row["terminal"]:
+                current["open"].append(name)
+            elif row["status"] == "passed":
+                current["passed"].append(name)
+            elif row["derivation"] in ("proposal", "combine"):
+                current["proposals"].append(name)
+            elif row["status"] in ("failed", "unverified", "partial", "interrupted"):
+                current["unresolved"].append(name)
+        elif row["job"].startswith(GITHUB_JOB):
+            basis = "github"
+        elif re.fullmatch("yard/[0-9a-f]{64}", row["job"]):
+            basis = "older"
+        else:
+            basis = "external"
+        row["basis"] = basis
+        if basis != "current":
+            row.pop("changes", None)
+    if result["overlaps"] is not None:
+        passed = set(current["passed"])
+        relevant = []
+        for change in result["overlaps"]:
+            names = [name for name in change["attempts"] if name in passed]
+            if len(names) > 1:
+                relevant.append(display_path({**change, "attempts": names}))
+        result["overlaps"] = relevant
+    return {**result, "current": current}
+
+
 def review(name, destination=None):
     task = record("status", name)
     if task["job"].startswith(GITHUB_JOB):
@@ -505,14 +555,8 @@ def review(name, destination=None):
     if not task["candidate"]:
         raise SystemExit("dev: expected a frozen candidate")
     offer = local_offer(task) if task.get("derivation") == "proposal" else {}
-    changes = []
-    for line in yard("diff", STORE, task["base"], task["candidate"]).splitlines():
-        change = json.loads(line)
-        try:
-            change["path"] = bytes.fromhex(change["path_hex"]).decode("utf-8")
-        except UnicodeDecodeError:
-            change["path"] = None
-        changes.append(change)
+    changes = [display_path(json.loads(line)) for line in
+               yard("diff", STORE, task["base"], task["candidate"]).splitlines()]
     if destination is not None:
         yard("restore", STORE, task["candidate"], handoff_path(destination))
     return {"type": "review.v1", "offer": offer.get("id"), "has_proof": "proof" in offer,
@@ -847,6 +891,8 @@ def main(op, *args):
         return start(*args)
     if op == "inspect":
         return inspect_project(*args)
+    if op == "queue" and args in ((), ("--overlaps",)):
+        return queue(*args)
     if op == "restore" and (len(args) == 1 or (len(args) == 3 and args[1] == "--decision")):
         return restore_source(args[0], args[2] if len(args) == 3 else None)
     if op == "evidence" and len(args) == 1:
@@ -916,7 +962,7 @@ if __name__ == "__main__":
 
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
-            offline = argv[2] in ("current", "history", "status", "inspect", "backup", "clean", "abandon",
+            offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
                                   "evidence", "private", "offer", "receive", "review", "restore", "verify-offer")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]

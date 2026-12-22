@@ -90,6 +90,7 @@ def smoke(temp, binary, report):
     (work / "scratch").write_text("do not ship")
     assert local("finish", "answer")["status"] == "passed"
     local("clean", "answer")
+    assert local("queue", "--overlaps")["current"]["passed"] == ["answer"]
     candidate = local("review", "answer")
     chosen = local("adopt", "answer")
     assert chosen["snapshot"] == candidate["candidate"]

@@ -43,10 +43,12 @@ project_dev clean longer
 project_dev clean more
 ```
 
-Both results passed. Inspect them together. No worker directory
+Both results passed. [Check for shared paths](queue.md), then inspect
+the joint result. No worker directory
 is needed for this operation.
 
 ```sh
+project_dev queue --overlaps
 project_dev combine both more longer
 project_dev review both --restore "$lab/review" > "$lab/report"
 cat "$lab/report"

@@ -71,6 +71,7 @@ work="$site/project/runner/runs/improve/work"
 echo second > "$work/result"
 echo private-draft > "$work/scratch"
 project_dev finish improve
+project_dev queue --overlaps
 project_dev review improve --restore "$site/review"
 test "$(cat "$site/review/result")" = second
 test ! -e "$site/review/scratch"
