@@ -56,6 +56,7 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 | --- | --- | --- |
 | `start` | `JOB BASE [--allow PATH]... [--check PROGRAM]... [--input NAME=/FILE]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. |
 | `checkpoint` | `[--note TEXT]` | Capture the whole quiet workspace in the recovery store and remember the last completed checkpoint. |
+| `preview` | `[--output PATH or --delete PATH]...` | Read the [proposed snapshot](preview.md) without storing outputs or running checks. Insert `--expect SNAPSHOT` after `finish ... ready` to guard submission. |
 | `resume` | `FROM_ATTEMPT [--rebind PROGRAM]...` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
 | `finish` | one JSON answer on stdin, or the arguments below | Record an answer, reconstruct any candidate and run its checks. |
 | `status` | `[--expect EVIDENCE]` | Read the latest complete attempt record without waiting for an in-progress check. Optionally require an exact record digest. This reads historical evidence in RUNS without reverifying the store. |

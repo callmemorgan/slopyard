@@ -13,14 +13,20 @@ pub fn prepare(store:Store,root:Bytes)->Result[Unit,Bytes] = {
 // Bound argv even for long paths. Each process opens the store once and
 // returns one kind/ID line per path, in order. The caller bounds the total
 // number of concurrent groups. File contents never travel through stdout.
-pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->Result[Vec[Bytes],Bytes] = {
+pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->Result[Vec[Bytes],Bytes] =
+  read_files("put-batch",store,root,paths,expected)
+
+pub fn reviewed_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings,confirm:Bool)->Result[Vec[Bytes],Bytes] =
+  read_files(if confirm then "confirm-batch" else "preview-batch",store,root,paths,expected)
+
+fn read_files(op:Bytes,store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->Result[Vec[Bytes],Bytes] = {
   let writer=helper("yard-io")?
   let mut jobs=batch()
   let mut start=0
   while start<paths.len decreases paths.len-start {
     let mut args=Vec[Bytes]()
     args.push(writer)
-    args.push("put-batch")
+    args.push(op)
     args.push(store.path)
     args.push(root)
     let end=if paths.len-start<32 then paths.len else start+32
@@ -34,7 +40,7 @@ pub fn put_files(store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strings)->R
   let results=run_batch(jobs,0)
   let mut replies=Vec[Bytes]()
   for i in 0..results.len {
-    let data=response(results[i],"put-batch")?
+    let data=response(results[i],op)?
     let mut pos=0
     while pos<data.len decreases data.len-pos {
       let end=find_byte(data,pos,10)

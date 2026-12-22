@@ -6,9 +6,11 @@
 #include <limits.h>
 #include <openssl/evp.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 
 int yard_validate(int blobs, int fd, const char *id);
+int yard_preview(int fd, const char *id);
 int yard_layout(int blobs, int snapshots, const char *id);
 char yard_link_kind(const char *target, size_t depth);
 
@@ -347,7 +349,7 @@ static void check_batch_path(const char *path, const char *pin)
 
 /* Consumes parent. Each component is opened without following links. */
 static void put(int blobs, int parent, char *path, const char *pin, FILE *out,
-                struct yard_writes *writes)
+                struct yard_writes *writes, bool preview, const char *expected)
 {
     size_t depth = 0;
     for (const char *p = path; *p; p++)
@@ -370,14 +372,24 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out,
     if (pin && !S_ISREG(st.st_mode))
         errx(1, "pinned path is not a regular file: %s", name);
     if (S_ISDIR(st.st_mode)) {
+        if (expected && expected[0] != 'd')
+            errx(1, "expected a different entry kind for %s", name);
         fputs("d -\n", out);
     } else if (S_ISREG(st.st_mode)) {
         int in = regular(parent, name, &st);
+        char kind = st.st_mode & 0111 ? 'x' : 'f';
         if (pin && st.st_mode & 0111)
             errx(1, "pinned file is executable: %s", name);
-        install(blobs, in, NULL, &st, -1, pin, id, writes);
+        if (expected && expected[0] != kind)
+            errx(1, "entry kind or mode changed: %s", name);
+        if (preview) {
+            digest(in, NULL, -1, id);
+            check_unchanged(in, &st);
+        } else {
+            install(blobs, in, NULL, &st, -1, expected ? expected+2 : pin, id, writes);
+        }
         close(in);
-        fprintf(out, "%c %s\n", st.st_mode & 0111 ? 'x' : 'f', id);
+        fprintf(out, "%c %s\n", kind, id);
     } else if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX + 1];
         ssize_t n = readlinkat(parent, name, target, sizeof(target));
@@ -389,7 +401,12 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out,
         char kind = yard_link_kind(target, depth);
         if (!kind)
             errx(1, "unsafe link target: %s", name);
-        install(blobs, -1, target, NULL, -1, NULL, id, writes);
+        if (expected && expected[0] != kind)
+            errx(1, "link kind changed: %s", name);
+        if (preview)
+            digest(-1, target, -1, id);
+        else
+            install(blobs, -1, target, NULL, -1, expected ? expected+2 : NULL, id, writes);
         fprintf(out, "%c %s\n", kind, id);
     } else {
         errx(1, "unsupported file type: %s", name);
@@ -399,9 +416,20 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out,
 
 static void put_all(int blobs, int root, int argc, char **argv, bool batch)
 {
+    bool preview = !strcmp(argv[1], "preview-batch");
+    bool confirm = !strcmp(argv[1], "confirm-batch");
     if (batch) {
-        for (int i = 4; i < argc; i += 2)
-            check_batch_path(argv[i], argv[i + 1]);
+        for (int i = 4; i < argc; i += 2) {
+            const char *value = argv[i+1];
+            if (preview && strcmp(value, "-"))
+                errx(1, "unexpected preview pin");
+            if (confirm && strcmp(value, "d -") &&
+                (strlen(value) != 66 || !strchr("fxlp", value[0]) || value[1] != ' ' ||
+                 strspn(value+2, "0123456789abcdef") != 64))
+                errx(1, "invalid reviewed entry");
+            /* A reviewed output never grants a template exception. */
+            check_batch_path(argv[i], confirm ? "-" : value);
+        }
     }
     /* Nothing is reported unless every input succeeded and all directory
      * entries are durable. The legacy single-file verb uses the same path. */
@@ -411,20 +439,21 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
     if (!out)
         err(1, "buffer results");
     /* Slop issues at most eight groups concurrently on a tree save. */
-    struct yard_writes *writes = batch && argc >= 12 ? yard_begin_writes() : NULL;
+    struct yard_writes *writes = batch && !preview && argc >= 12 ? yard_begin_writes() : NULL;
     if (writes)
         writes->capacity = 4;
     for (int i = 4; i < argc; i += 2) {
         int parent = fcntl(root, F_DUPFD_CLOEXEC, 0);
         if (parent < 0)
             err(1, "%s", argv[3]);
-        const char *pin = batch && strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
-        put(blobs, parent, argv[i], pin, out, writes);
+        const char *pin = batch && !confirm && strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
+        put(blobs, parent, argv[i], pin, out, writes, preview, confirm ? argv[i+1] : NULL);
     }
     yard_finish_writes(writes);
     if (fclose(out) == EOF)
         err(1, "buffer results");
-    sync_dir(blobs);
+    if (!preview)
+        sync_dir(blobs);
     if (fwrite(lines, 1, size, stdout) != size)
         err(1, "stdout");
     free(lines);
@@ -451,6 +480,18 @@ static void check_contents(int blobs)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "preview-manifest")) {
+        int fd = memfd_create("yard-preview", MFD_CLOEXEC);
+        if (fd < 0)
+            err(1, "stage preview metadata");
+        char id[65];
+        digest(STDIN_FILENO, NULL, fd, id);
+        if (yard_preview(fd, id))
+            errx(1, "invalid proposed tree");
+        close(fd);
+        puts(id);
+        return fflush(stdout) || ferror(stdout) ? 1 : 0;
+    }
     if ((argc == 4 && !strcmp(argv[1], "layout")) || (argc == 3 && !strcmp(argv[1], "check-contents"))) {
         int store = directory(AT_FDCWD, argv[2]);
         int blobs = directory(store, "blobs");
@@ -486,7 +527,8 @@ int main(int argc, char **argv)
         return yard_backup(argc, argv);
     bool initializing = argc == 4 && !strcmp(argv[1], "init");
     bool putting = argc == 5 && !strcmp(argv[1], "put");
-    bool batching = argc >= 6 && !(argc & 1) && !strcmp(argv[1], "put-batch");
+    bool batching = argc >= 6 && !(argc & 1) &&
+        (!strcmp(argv[1], "put-batch") || !strcmp(argv[1], "preview-batch") || !strcmp(argv[1], "confirm-batch"));
     bool sealing = argc == 3 && !strcmp(argv[1], "seal");
     bool storing = argc == 3 && !strcmp(argv[1], "blob");
     bool opening = argc == 3 && !strcmp(argv[1], "open");

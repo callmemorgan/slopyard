@@ -8,6 +8,7 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Project status
 
+- [Preview a result](docs/preview.md) from an open workspace. Bind submission to the reviewed snapshot ID with `finish --expect` before any check runs.
 - [Live work queue](docs/queue.md) shows open work and passing candidates on the current decision. Add `--overlaps` to spot workers that changed the same paths.
 - [Combine results](docs/combination.md) from several workers, inspect their joint effect and check the whole tree before making a single adoption decision. The runner retains each contributor's evidence.
 - [Start with a folder](docs/yard-first.md) using `./dev create PROJECT --source FOLDER --check PROGRAM`. Review a frozen result and restore any adopted version without a Git mirror.

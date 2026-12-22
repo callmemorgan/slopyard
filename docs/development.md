@@ -41,6 +41,10 @@ make -C .yard-runs/clarify/work SLOP_DIR="$(pwd -P)/.toolchain/sloplang" all
 ./dev status clarify
 ```
 
+Use [`./dev preview clarify`](preview.md) before submitting if the exact
+tree needs review first. Run `./dev finish clarify --expect SNAPSHOT`
+to refuse changed files. Preview alone stores no workspace content.
+
 A checkpoint captures the entire quiet workspace, including scratch and
 build products. Keep secrets out. Finish selects just the named file.
 For a variable set of outputs or a deletion, grant individual paths and

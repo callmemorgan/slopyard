@@ -90,6 +90,7 @@ check-runner: all
 	$(PYTHON) tests/runner.py
 	$(PYTHON) tests/adoption.py
 	$(PYTHON) tests/live_queue.py
+	$(PYTHON) tests/preview.py
 
 check-transfers: check-portable
 	$(PYTHON) tests/composition.py

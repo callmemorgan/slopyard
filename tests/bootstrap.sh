@@ -199,9 +199,13 @@ new_yard_id=$(save_snapshot "$rebuilt_yard" "$pristine_yard")
 test -f "$runs/replacement/work/scratch.txt"
 test "$(cat "$runs/replacement/work/answer.txt")" = checkpoint
 printf ' resumed\n' >> "$runs/replacement/work/answer.txt"
+plan=$("$rebuilt_yard" preview "$store" "$runs" replacement)
+[[ $plan =~ \"candidate\":\"([0-9a-f]{64})\" ]] || fail "missing reviewed ID"
+reviewed=${BASH_REMATCH[1]}
+test ! -e "$store/snapshots/$reviewed"
 export YARD_BOOTSTRAP_INSTALL=$restored_yard
 cp -L "$rebuilt_yard" "$restored_yard/next"
-result=$("$rebuilt_yard" finish "$store" "$runs" replacement ready)
+result=$("$rebuilt_yard" finish "$store" "$runs" replacement ready --expect "$reviewed")
 test ! -e "$restored_yard/next"
 "$rebuilt_yard" clean "$store" "$runs" replacement > /dev/null
 [[ $("$project/yard" status "$store" "$runs" replacement) == "$result" ]] ||
@@ -209,6 +213,7 @@ test ! -e "$restored_yard/next"
 cp -R "$pristine_yard" "$tmp/expected"
 printf 'checkpoint resumed\n' > "$tmp/expected/answer.txt"
 candidate=$(save_snapshot "$project/yard" "$tmp/expected")
+[[ $reviewed == "$candidate" ]] || fail "reviewed and independently saved snapshots differ"
 [[ $result == *'"terminal":true'* && $result == *'"status":"passed"'* &&
    $result == *"\"candidate\":\"$candidate\""* ]] || fail "incorrect replacement result"
 "$project/yard-recover" restore "$store" "$candidate" "$tmp/completed"

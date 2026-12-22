@@ -14,13 +14,14 @@ use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
 use combination.{combine}
+use preview.{preview,describe}
 
 fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
 
 fn creates(op:Bytes)->Bool = derived(op) || op=="propose" || op=="combine" ||
   op=="start" || op=="resume" || op=="recheck"
 
-pub fn runner_op(op:Bytes)->Bool = creates(op) || op=="checkpoint" || op=="retry" ||
+pub fn runner_op(op:Bytes)->Bool = creates(op) || op=="checkpoint" || op=="retry" || op=="preview" ||
   op=="abandon" || op=="finish" || op=="status" || op=="clean"
 
 // Freeze a complete, bounded request before reserving a name. The locked
@@ -224,15 +225,12 @@ fn note(start:usize)->Result[Bytes,Bytes] = {
   Ok(value)
 }
 
-fn answer(p:Plan)->Result[Answer,Bytes] = {
-  if argc()==5 { return read_answer(p) }
-  let kind=arg(5)
-  if outcome(kind) { return Ok(Answer(kind,note(6)?,word_map(),word_map())) }
-  if kind!="ready" || argc()%2!=0 { return Err("invalid result declaration") }
-  let outputs=if p.fixed && (argc()==6 || (argc()==8 && arg(6)=="--note")) then p.allowed else word_map()
+fn ready(p:Plan,first:usize)->Result[Answer,Bytes] = {
+  if first>argc() || (argc()-first)%2!=0 { return Err("invalid selection") }
+  let outputs=if p.fixed && (argc()==first || (argc()==first+2 && arg(first)=="--note")) then p.allowed else word_map()
   let deletes=word_map()
   let mut message=""
-  let mut i=6
+  let mut i=first
   while i<argc() decreases argc()-i {
     if arg(i)=="--output" then add_path(outputs,arg(i+1))?
     else if arg(i)=="--delete" then add_path(deletes,arg(i+1))?
@@ -240,9 +238,17 @@ fn answer(p:Plan)->Result[Answer,Bytes] = {
     else { return Err("ready expects --output PATH, --delete PATH or a final --note TEXT") }
     i=i+2
   }
-  let a=Answer(kind,message,outputs,deletes)
+  let a=Answer("ready",message,outputs,deletes)
   selected(p,a)?
   Ok(a)
+}
+
+fn answer(p:Plan,guarded:Bool)->Result[Answer,Bytes] = {
+  if argc()==5 { return read_answer(p) }
+  let kind=arg(5)
+  if outcome(kind) { return Ok(Answer(kind,note(6)?,word_map(),word_map())) }
+  if kind!="ready" { return Err("invalid result declaration") }
+  ready(p,if guarded then 8 else 6)
 }
 
 fn checkpoint(loc:Location,base:Bytes)->Result[Bytes,Bytes] = {
@@ -303,8 +309,11 @@ fn restart_checks(loc:Location,state:State)->Result[State,Bytes] =
 
 fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   let p=state.plan
-  let a=answer(p)?
+  let guarded=argc()>=7 && arg(6)=="--expect"
+  if guarded && (argc()<8 || !valid_id(arg(7))) { return Err("expected a full reviewed snapshot ID") }
+  let a=answer(p,guarded)?
   if state.status!="working" {
+    if guarded && arg(7)!=state.candidate { return Err("different candidate for existing attempt") }
     if !same_answer(a,state.answer) { return Err("conflicting result for attempt") }
     if state.status=="checking" { return restart_checks(loc,state) }
     return Ok(state)
@@ -320,7 +329,8 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   fits(State(p,state.checkpoint,state.recovery_note,a,"checking",p.base,strings()))?
   let updates=paths(a.outputs)
   let removals=paths(a.deletions)
-  let id=project(loc.store,loc.work,p.base,updates,removals)?
+  let id=if guarded then preview(loc.store,loc.work,p.base,updates,removals,arg(7))?.id
+         else project(loc.store,loc.work,p.base,updates,removals)?
   checks(loc,p,state.checkpoint,state.recovery_note,a,id)
 }
 
@@ -474,5 +484,16 @@ pub fn locked()->Result[Bytes,Bytes] = {
   let dir=join_bytes(join_bytes(runs,"/"),key)
   let loc=Location(local(arg(2)),join_bytes(dir,"/work"),join_bytes(dir,"/check"),
                    local(join_bytes(runs,"/.checkpoints")))
+  if arg(1)=="preview" {
+    let state=load(invoke("yard-run","read","","","","")?,key)?
+    if state.status!="working" { return Err("preview requires an open workspace, review a frozen candidate instead") }
+    let p=state.plan
+    let selected=ready(p,5)?
+    fits(State(p,state.checkpoint,state.recovery_note,selected,"checking",p.base,strings()))?
+    let updates=paths(selected.outputs)
+    let removals=paths(selected.deletions)
+    let proposed=preview(loc.store,loc.work,p.base,updates,removals,"")?
+    return Ok(describe(key,p.base,proposed))
+  }
   Ok(render(transition(loc,arg(1),key)?))
 }

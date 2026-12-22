@@ -47,7 +47,9 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev start NAME PATH...                  # fixed outputs
 ./dev start NAME --allow PATH [--allow PATH ...]
 ./dev checkpoint NAME [--note TEXT]
-./dev finish NAME [ready --output PATH ... | partial | interrupted | report | infeasible]
+./dev preview NAME [--output PATH | --delete PATH]...
+./dev finish NAME [ready [--expect SNAPSHOT] --output PATH ... | partial | interrupted | report | infeasible]
+./dev finish NAME --expect SNAPSHOT         # guard fixed outputs
 ./dev status | retry | clean NAME
 ./dev evidence NAME                       # compare local files with saved pins
 ./dev resume | recheck NEW PREVIOUS        # rebinds the current project checks
@@ -78,7 +80,7 @@ yard-project --project DIR_OR_PROFILE OPERATION ...
 
 Project commands
     current, history, queue [--overlaps], restore DEST [--decision ID]
-    start NAME PATH..., checkpoint NAME, finish NAME, status NAME, clean NAME
+    start NAME PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
     combine NAME MEMBER MEMBER ..., review NAME [--restore DEST], evidence NAME, adopt NAME
     resume, retry, abandon, recheck, replay, undo
     offer, sign, receive, verify-offer, check
@@ -889,6 +891,12 @@ def main(op, *args):
         return mirror(op, *args)
     if op == "start" and args:
         return start(*args)
+    if op == "preview" and args:
+        reply = record("preview", *args)
+        reply["changes"] = [display_path(change) for change in reply["changes"]]
+        return reply
+    if op == "finish" and len(args) >= 2 and args[1] == "--expect":
+        args = (args[0], "ready", *args[1:])
     if op == "inspect":
         return inspect_project(*args)
     if op == "queue" and args in ((), ("--overlaps",)):
@@ -963,7 +971,8 @@ if __name__ == "__main__":
             if len(argv) < 3 or not argv[1]:
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
-                                  "evidence", "private", "offer", "receive", "review", "restore", "verify-offer")
+                                  "evidence", "private", "offer", "receive", "review", "restore", "verify-offer",
+                                  "preview")
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"

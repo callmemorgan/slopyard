@@ -128,6 +128,27 @@ class LocalProject(ProjectCase):
         self.assertEqual(self.dev("restore", "again", project=path)["snapshot"], edit["candidate"])
         self.assertEqual((self.tmp / "again/value").read_text(), "desired\n")
 
+    def test_preview_needs_no_checker_and_guarded_finish_requires_the_exact_tree(self):
+        self.create()
+        started = self.dev("start", "proposed", "value")
+        work = self.runs / started["workspace"]
+        (work / "value").write_text("desired\n")
+        (work / "scratch").write_text("not a result\n")
+        self.check.rename(self.tmp / "offline")
+        preview = self.dev("preview", "proposed")
+        self.assertEqual(preview["changes"][0]["path"], "value")
+        self.assertEqual(self.dev("status", "proposed"), started)
+        (self.tmp / "offline").rename(self.check)
+        (work / "value").write_text("different\n")
+        self.dev("finish", "proposed", "--expect", preview["candidate"], fail=True)
+        self.assertFalse(self.witness.exists())
+        self.assertEqual(self.dev("status", "proposed"), started)
+        (work / "value").write_text("desired\n")
+        checked = self.dev("finish", "proposed", "--expect", preview["candidate"])
+        self.assertEqual(checked["candidate"], preview["candidate"])
+        self.assertEqual(self.dev("review", "proposed")["changes"], preview["changes"])
+        self.assertEqual(self.witness.read_text(), "desired\n")
+
     def test_queue_follows_the_decision_when_bytes_repeat(self):
         self.check.write_text('#!/bin/sh\nset -eu\nread -r v < value\n'
                               'echo ran >> "$WITNESS"\ntest "$v" != undesired\n')

@@ -88,7 +88,8 @@ def smoke(temp, binary, report):
     work = site / "runner/runs" / job["workspace"]
     (work / "value").write_text("new\n")
     (work / "scratch").write_text("do not ship")
-    assert local("finish", "answer")["status"] == "passed"
+    planned = local("preview", "answer")
+    assert local("finish", "answer", "--expect", planned["candidate"])["status"] == "passed"
     local("clean", "answer")
     assert local("queue", "--overlaps")["current"]["passed"] == ["answer"]
     candidate = local("review", "answer")

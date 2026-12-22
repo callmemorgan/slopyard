@@ -50,7 +50,10 @@ work="$lab/project/runner/runs/solve/work"
 printf 'ready\n' > "$work/answer"
 printf 'experiment\n' > "$work/scratch"
 project_dev checkpoint solve --note "first solution"
-project_dev finish solve
+project_dev preview solve > "$lab/proposed"
+cat "$lab/proposed"
+result=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' < "$lab/proposed")
+project_dev finish solve --expect "$result"
 project_dev queue --overlaps
 project_dev clean solve
 project_dev review solve --restore "$lab/review"
@@ -59,7 +62,8 @@ cmp "$lab/review/answer" "$lab/expected"
 ```
 
 The worker changes ordinary files. Only `answer` enters the candidate.
-The checkpoint also contains `scratch`. Review reads the frozen result
+The checkpoint also contains `scratch`. [Preview](preview.md) reads
+the proposed changes before they enter the store. Review reads the frozen result
 even after cleanup. Its JSON lists the old and new entries for each
 changed path. The exact spelling is in `path_hex` and `path` contains
 the UTF-8 name when available. Reviewing never runs a check or selects

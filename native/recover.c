@@ -345,18 +345,30 @@ char yard_link_kind(const char *target, size_t depth)
     return link_kind(target, depth);
 }
 
-int yard_validate(int blobs, int fd, const char *id)
+static int validate_file(int blobs, int fd, const char *id, bool contents)
 {
     char *data = NULL;
     struct entry *entries = NULL;
     size_t count = 0;
     bool ok = lseek(fd, 0, SEEK_SET) == 0 && consume(fd, id, -1, &data) &&
               parse(data, &entries, &count);
-    for (size_t i = 0; ok && i < count; i++)
+    for (size_t i = 0; contents && ok && i < count; i++)
         ok = apply(blobs, &entries[i], -1, NULL);
     free(entries);
     free(data);
     return ok ? 0 : failure;
+}
+
+int yard_validate(int blobs, int fd, const char *id)
+{
+    return validate_file(blobs, fd, id, true);
+}
+
+/* A preview has no installed blobs. Existing links were verified on
+ * the base, and the workspace reader validated each proposed link. */
+int yard_preview(int fd, const char *id)
+{
+    return validate_file(-1, fd, id, false);
 }
 
 /* A stopped-store scan verifies the union of referenced file contents

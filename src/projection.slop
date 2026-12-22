@@ -64,7 +64,7 @@ pub fn encoded(path:Bytes)->Bytes = {
   buf_take_bytes(b)
 }
 
-fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes] = {
+pub fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes] = {
   let removed=word_map()
   for i in 0..deletions.len {
     if !valid_path(deletions[i]) { return Err("invalid deletion") }
