@@ -74,6 +74,64 @@ class ProjectCase(unittest.TestCase):
 
 
 class LocalProject(ProjectCase):
+    def test_read_changed_entries_and_extract_history_after_cleanup(self):
+        seed = self.create()
+        raw = os.fsdecode(b"folder/raw-\xff")
+        job = self.dev("start", "edit", "--allow", "value", "--allow", "folder",
+                       "--allow", raw, "--allow", "links/up")
+        work = self.runs / job["workspace"]
+        (work / "value").write_text("desired\n")
+        (work / "folder").mkdir()
+        (work / raw).write_bytes(b"\x00new")
+        (work / "folder/scratch").write_text("omit this\n")
+        # The checker reads the retained link. Only declared outputs return.
+        edit = self.dev("finish", "edit", "ready", "--output", "value",
+                        "--output", "folder", "--output", raw)
+        self.dev("clean", "edit")
+        selected = self.dev("adopt", "edit")
+        self.check.unlink()
+        self.policy.unlink()
+        shutil.rmtree(self.source)
+        normal = self.dev("review", "edit")
+        self.assertNotIn("extraction", normal)
+        for side, snapshot, n in [("before", seed["snapshot"], 1), ("after", edit["candidate"], 3)]:
+            info = self.dev("review", "edit", "--changed-" + side, side)
+            self.assertEqual(info["changes"], normal["changes"])
+            self.assertEqual(info["side"], side)
+            self.assertEqual(info["extraction"]["entries"], n)
+            self.assertEqual(info["extraction"]["snapshot"], snapshot)
+            folder = self.tmp / side
+            self.assertFalse((folder / "links").exists())
+            self.assertFalse((folder / "folder/scratch").exists())
+            self.assertEqual((folder / "value").read_text(), "old\n" if side == "before" else "desired\n")
+            self.dev("review", "edit", "--changed-" + side, side, fail=True)
+        self.assertEqual((self.tmp / "after" / raw).read_bytes(), b"\x00new")
+        now = self.dev("extract", "some", "--tree", "folder", "--entry", "links/up")
+        self.assertEqual((now["decision"], now["entries"]), (selected["id"], 4))
+        self.assertTrue((self.tmp / "some/links/up").is_symlink())
+        self.assertFalse((self.tmp / "some/value").exists())
+        old = self.dev("extract", "previous", "--decision", seed["id"], "--entry", "value")
+        self.assertEqual(old["snapshot"], seed["snapshot"])
+        self.assertEqual((self.tmp / "previous/value").read_text(), "old\n")
+        for args in (("--decision", edit["candidate"], "--entry", "value"),
+                     ("--decision", selected["id"]), ("--tree", "value")):
+            self.dev("extract", "invalid", *args, fail=True)
+        self.dev("extract", self.runs / "bad", "--entry", "value", fail=True)
+        self.assertFalse((self.tmp / "invalid").exists())
+        self.assertFalse((self.runs / "bad").exists())
+        self.assertEqual(self.dev("current"), selected)
+
+    def test_deleted_content_only_exists_before_the_change(self):
+        self.check.write_text('#!/bin/sh\ntest ! -d empty\n')
+        self.create()
+        self.dev("start", "drop", "--allow", "empty")
+        self.dev("finish", "drop", "ready", "--delete", "empty")
+        self.dev("review", "drop", "--changed-after", "after", fail=True)
+        self.assertFalse((self.tmp / "after").exists())
+        seen = self.dev("review", "drop", "--changed-before", "before")
+        self.assertEqual(seen["extraction"]["entries"], 1)
+        self.assertTrue((self.tmp / "before/empty").is_dir())
+
     def test_checkpoint_and_close_while_tools_are_offline(self):
         self.create()
         state = self.dev("start", "paused", "value")

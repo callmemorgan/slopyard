@@ -70,6 +70,7 @@ check-snapshots: check-stores check-files
 check-files: check-inventory
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
+	$(PYTHON) tests/extract.py
 	$(PYTHON) tests/handoff.py
 	$(PYTHON) tests/links.py
 	$(PYTHON) tests/templates.py

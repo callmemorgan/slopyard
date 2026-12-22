@@ -40,6 +40,10 @@ that predates v2 rejects the new header. Use the current standalone
 reader for mixed stores. Template consent is a capture rule. Approved
 examples use ordinary `f` records.
 
+[Selective extraction](extraction.md) preserves each entry's original
+path and depth. It checks only the requested payloads and the complete
+manifest. It leaves the store unchanged.
+
 ## Backup format v1
 
 A [generation ID](inspection.md#generation-identity) identifies logical

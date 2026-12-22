@@ -166,6 +166,11 @@ rm -rf -- "$store" "$runs"
 vault=$pool
 mv "$tmp/check-result" "$tmp/relocated check"
 mv "$tmp/expected-result" "$tmp/relocated rules"
+"$project/yard-recover" extract "$vault/.yard-pool-v1/store" "$yard_id" "$tmp/rescue" \
+    --entry native/recover.c --entry slop.snapshot > /dev/null
+cmp "$pristine_yard/native/recover.c" "$tmp/rescue/native/recover.c"
+cmp "$pristine_yard/slop.snapshot" "$tmp/rescue/slop.snapshot"
+[[ ! -e "$tmp/rescue/native/io.c" ]] || fail "unexpected file in selected recovery"
 "$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$slop_id" "$restored_slop"
 "$project/yard-recover" restore "$vault/.yard-pool-v1/store" "$yard_id" "$restored_yard"
 compare_trees slop "$pristine_slop" "$restored_slop"

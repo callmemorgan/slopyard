@@ -1,4 +1,4 @@
-use std.process.{batch,enqueue,run_batch}
+use std.process.{batch,enqueue,run_batch,capture}
 use store.{Store}
 use host.{invoke,helper,response}
 
@@ -56,3 +56,12 @@ fn read_files(op:Bytes,store:Store,root:Bytes,in paths:Vec[Bytes],expected:Strin
 
 pub fn restore(store:Store,id dest:Bytes)->Result[Bytes,Bytes] =
   invoke("yard-recover","restore",store.path,id,dest,"")
+
+// Pass literal selectors to the independent reader. File contents
+// stay out of the process reply, even for a multi-gigabyte selection.
+pub fn extract()->Result[Bytes,Bytes] = {
+  let mut args=Vec[Bytes]()
+  args.push(helper("yard-recover")?)
+  for i in 0..argc() { args.push(arg(i)) }
+  response(capture(args,""),"extract")
+}

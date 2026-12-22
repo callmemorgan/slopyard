@@ -136,6 +136,8 @@ The runner chooses the local path for `builds`. It can use a relocated copy. A r
 
 ## Recover without Slop
 
+For just a few files, [extract selected paths](docs/extraction.md) into a new directory with `./yard-recover extract STORE ID DEST --entry PATH`. This checks the manifest and selected payloads. Use `verify` to check the whole snapshot.
+
 ```sh
 make yard-recover
 ./yard-recover verify "$demo/store" "$first"

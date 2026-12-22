@@ -1,5 +1,5 @@
 use store.{local,snapshots,get,verify}
-use files.{restore}
+use files.{restore,extract}
 use workspace.{save_tree,templates,approve}
 use history.{diff,valid_id}
 use handoff.{capture,resolve}
@@ -22,6 +22,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard diff STORE LEFT RIGHT\n")
   buf_append(dst,"yard verify STORE ID\n")
   buf_append(dst,"yard restore STORE ID DEST\n")
+  buf_append(dst,"yard extract STORE ID DEST (--entry PATH | --tree DIR)...\n")
   buf_append(dst,"yard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]\n")
   buf_append(dst,"yard resolve STORE ALIAS OPERATION [PRIOR_ID] < receipt.json\n")
   buf_append(dst,"yard start STORE RUNS ATTEMPT JOB BASE [--allow PATH | --fixed PATH]... [--check PROGRAM]... [--input NAME=/FILE]...\n")
@@ -105,6 +106,7 @@ fn command()->Result[Bytes,Bytes] = {
     return Ok(join_bytes(arg(2),"\n"))
   }
   if op=="restore" && argc()==4 && arg(3)!="" { return restore(store,arg(2),arg(3)) }
+  if op=="extract" && argc()>=6 && arg(3)!="" { return extract() }
   Err(usage())
 }
 

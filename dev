@@ -35,6 +35,7 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev current | history [DECISION]
 ./dev queue [--overlaps]                 # live attempt observations
 ./dev restore DEST [--decision ID]         # new directory from adopted source
+./dev extract DEST [--decision ID] (--entry PATH | --tree DIR)...
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
 ./dev backup VAULT [--incremental [--dry-run]] [--expect GENERATION]
 ./dev private PROFILE save [--expect empty|VERSION]
@@ -60,7 +61,7 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev sign ATTEMPT FILE --expect OFFER_ID  # detached FILE.sig for a configured project
 ./dev receive NAME FILE --expect OFFER_ID [--from SIGNER]
 ./dev verify-offer NAME                    # current project signing policy
-./dev review NAME [--restore DEST]
+./dev review NAME [--restore DEST | --changed-before DEST | --changed-after DEST]
 ./dev check NEW NAME --trust CANDIDATE     # explicitly run local checks
 ./dev adopt NAME
 ./dev patch [DECISION]                    # binary Git patch on stdout
@@ -80,8 +81,10 @@ yard-project --project DIR_OR_PROFILE OPERATION ...
 
 Project commands
     current, history, queue [--overlaps], restore DEST [--decision ID]
+    extract DEST [--decision ID] (--entry PATH | --tree DIR)...
     start NAME PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
-    combine NAME MEMBER MEMBER ..., review NAME [--restore DEST], evidence NAME, adopt NAME
+    combine NAME MEMBER MEMBER ..., evidence NAME, adopt NAME
+    review NAME [--restore DEST | --changed-before DEST | --changed-after DEST]
     resume, retry, abandon, recheck, replay, undo
     offer, sign, receive, verify-offer, check
     inspect, backup, private, seed, github, patch, verify-mirror
@@ -491,13 +494,22 @@ def handoff_path(value):
     return path
 
 
-def restore_source(destination, decision=None):
+def extract_source(snapshot, destination, selectors):
+    receipt = json.loads(yard("extract", STORE, snapshot, destination, *selectors))
+    if receipt.get("type") != "extract.v1" or receipt.get("snapshot") != snapshot:
+        raise SystemExit("dev: unexpected extraction response")
+    return {**receipt, "destination": str(destination)}
+
+
+def restore_source(destination, decision=None, selectors=None):
     selected = record("current") if decision is None else next(
         (item for item in history() if item["id"] == decision), None)
     if not selected:
         raise SystemExit("dev: decision outside this runner's history")
     path = handoff_path(destination)
     snapshot = selected["snapshot"]
+    if selectors is not None:
+        return {**extract_source(snapshot, path, selectors), "decision": selected["id"]}
     if yard("restore", STORE, snapshot, path).decode().strip() != snapshot:
         raise SystemExit("dev: unexpected restore response")
     return {**selected, "destination": str(path)}
@@ -552,7 +564,7 @@ def queue(*flags):
     return {**result, "current": current}
 
 
-def review(name, destination=None):
+def review(name, mode=None, destination=None):
     task = record("status", name)
     if task["job"].startswith(GITHUB_JOB):
         raise SystemExit("dev: use ./dev github diff for a GitHub proposal")
@@ -561,12 +573,21 @@ def review(name, destination=None):
     offer = local_offer(task) if task.get("derivation") == "proposal" else {}
     changes = [display_path(json.loads(line)) for line in
                yard("diff", STORE, task["base"], task["candidate"]).splitlines()]
-    if destination is not None:
+    extra = {}
+    if mode == "--restore":
         yard("restore", STORE, task["candidate"], handoff_path(destination))
+    elif mode in ("--changed-before", "--changed-after"):
+        side = "before" if mode == "--changed-before" else "after"
+        snapshot = task["base" if side == "before" else "candidate"]
+        selectors = [v for row in changes if row[side] is not None
+                     for v in ("--entry", bytes.fromhex(row["path_hex"]))]
+        if not selectors:
+            raise SystemExit(f"dev: no changed entries on the {side} side")
+        extra = {"side": side, "extraction": extract_source(snapshot, handoff_path(destination), selectors)}
     return {"type": "review.v1", "offer": offer.get("id"), "has_proof": "proof" in offer,
             "attempt": name, "status": task["status"],
             "base": task["base"], "candidate": task["candidate"],
-            "members": task.get("members", []), "changes": changes}
+            "members": task.get("members", []), "changes": changes, **extra}
 
 
 def check_proposal(name, previous, trusted):
@@ -905,6 +926,12 @@ def main(op, *args):
         return queue(*args)
     if op == "restore" and (len(args) == 1 or (len(args) == 3 and args[1] == "--decision")):
         return restore_source(args[0], args[2] if len(args) == 3 else None)
+    if op == "extract" and len(args) >= 3:
+        if args[1] == "--decision":
+            if len(args) < 5:
+                raise SystemExit(USAGE)
+            return restore_source(args[0], args[2], args[3:])
+        return restore_source(args[0], selectors=args[1:])
     if op == "evidence" and len(args) == 1:
         return evidence(*args)
     if op == "combine" and len(args) >= 3:
@@ -917,8 +944,9 @@ def main(op, *args):
         return receive_offer(args[0], args[1], args[3], args[5] if len(args) == 6 else None)
     if op == "verify-offer" and len(args) == 1:
         return authenticate(record("status", args[0]), required=True)
-    if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
-        return review(args[0], args[2] if len(args) == 3 else None)
+    if op == "review" and (len(args) == 1 or (len(args) == 3 and args[1] in
+                                              ("--restore", "--changed-before", "--changed-after"))):
+        return review(*args)
     if op == "check" and len(args) == 4 and args[2] == "--trust":
         return check_proposal(args[0], args[1], args[3])
     if op == "backup" and args and args[0] and not args[0].startswith("--"):
@@ -977,7 +1005,7 @@ if __name__ == "__main__":
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
                                   "evidence", "private", "offer", "receive", "review", "restore", "verify-offer",
-                                  "preview", "checkpoint")
+                                  "preview", "checkpoint", "extract")
             if argv[2] == "finish" and len(argv) > 4 and argv[4] in (
                     "partial", "report", "infeasible", "interrupted"):
                 offline = True

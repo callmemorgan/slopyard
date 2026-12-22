@@ -70,13 +70,18 @@ project_dev start improve result
 work="$site/project/runner/runs/improve/work"
 echo second > "$work/result"
 echo private-draft > "$work/scratch"
-project_dev finish improve
+project_dev preview improve > "$site/proposed"
+cat "$site/proposed"
+result=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' < "$site/proposed")
+project_dev finish improve --expect "$result"
 project_dev queue --overlaps
 project_dev review improve --restore "$site/review"
 test "$(cat "$site/review/result")" = second
 test ! -e "$site/review/scratch"
 project_dev adopt improve
 project_dev restore "$site/selected"
+project_dev extract "$site/one" --entry result
+cmp "$site/one/result" "$site/selected/result"
 project_dev inspect
 project_dev backup "$site/vault" --incremental
 ```
@@ -117,8 +122,11 @@ from the runtime's `recover.c` or the source kit's
 cc -std=c11 -O2 recover.c $(pkg-config --cflags --libs libcrypto) -o reader
 ./reader verify STORE SNAPSHOT_ID
 ./reader restore STORE SNAPSHOT_ID NEW_DIRECTORY
+./reader extract STORE SNAPSHOT_ID OTHER_DIRECTORY --entry PATH
 ```
 
 Use the full trusted snapshot ID and an absent destination. This reader
-recovers files from an ordinary store. Use `yard restore-runner` to
+recovers files from an ordinary store. Extraction verifies only the
+manifest and selected content. Repeat `--entry` to include several files
+or use `--tree DIR` for a whole directory. Use `yard restore-runner` to
 recover a complete runner and its decision history from a backup.

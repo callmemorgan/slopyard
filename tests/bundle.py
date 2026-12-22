@@ -93,9 +93,14 @@ def smoke(temp, binary, report):
     local("clean", "answer")
     assert local("queue", "--overlaps")["current"]["passed"] == ["answer"]
     candidate = local("review", "answer")
+    changes = local("review", "answer", "--changed-after", "changed")
+    assert changes["extraction"]["snapshot"] == candidate["candidate"]
+    assert (temp / "changed/value").read_text() == "new\n"
     chosen = local("adopt", "answer")
     assert chosen["snapshot"] == candidate["candidate"]
     assert chosen["previous"] == initial["id"]
+    original = local("extract", "original", "--decision", initial["id"], "--entry", "value")
+    assert original["entries"] == 1 and (temp / "original/value").read_text() == "old\n"
     local("restore", "output")
     assert (temp / "output/value").read_text() == "new\n"
     assert not (temp / "output/scratch").exists()

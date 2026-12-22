@@ -56,6 +56,10 @@ result=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' 
 project_dev finish solve --expect "$result"
 project_dev queue --overlaps
 project_dev clean solve
+project_dev review solve --changed-before "$lab/before"
+project_dev review solve --changed-after "$lab/after"
+cmp "$lab/before/answer" "$lab/source/answer"
+cmp "$lab/after/answer" "$lab/expected"
 project_dev review solve --restore "$lab/review"
 test ! -e "$lab/review/scratch"
 cmp "$lab/review/answer" "$lab/expected"
@@ -74,6 +78,8 @@ project_dev evidence solve
 project_dev adopt solve
 project_dev restore "$lab/latest"
 project_dev restore "$lab/first" --decision "$first"
+project_dev extract "$lab/one" --decision "$first" --entry answer
+cmp "$lab/one/answer" "$lab/source/answer"
 cmp "$lab/source/answer" "$lab/first/answer"
 cmp "$lab/latest/answer" "$lab/expected"
 project_dev history
@@ -85,7 +91,9 @@ Restores always go to new directories. They work offline without
 the original folder, checkers or toolchain. Only a decision in this
 runner's history can be selected with `--decision`. Restoring old
 bytes does not change what the next worker receives. To propose
-reversing an adopted result use [undo](composition.md).
+reversing an adopted result use [undo](composition.md). For large projects,
+[extract selected files or directories](extraction.md) from an adopted
+snapshot or export just the changed entries from a worker's result.
 
 ## Operational rules
 
