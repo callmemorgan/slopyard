@@ -29,9 +29,11 @@ exercised, including the [T3 Code project](../examples/t3code).
 
 ## 1. Recover on a different machine
 
-The local trials have moved tools and restored history on the same
-physical host. The next acceptance test uses a separate Linux machine
-and independently stored media.
+The [physical host drill](validation.md#physical-host-recovery) passed
+between Linux installations on separate machines, including x86-64 to
+ARM64 and back. It used synthetic project history. The remaining step
+is for a second operator to follow the [handoff instructions](machine-recovery.md)
+with independently stored media and separately recorded IDs.
 
 1. Provision a trusted [runtime or offline source kit](installation.md).
    Run `doctor` on the destination filesystem before importing real work.
@@ -44,9 +46,9 @@ and independently stored media.
 4. Recover a synthetic private file with a separately provisioned
    recipient. Verify its absence from every ordinary artifact.
 
-Exit when a second operator can do this from the published instructions
-and recorded IDs. Capture which files must be provisioned separately and
-how much data must be copied.
+Record which files the operator needed to supply, what was copied and
+whether they could verify the return without consulting the first host.
+Keep a real project's recovery media and keys in separate failure domains.
 
 ## 2. Keep storage predictable
 

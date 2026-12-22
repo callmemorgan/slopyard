@@ -28,6 +28,7 @@ for the T3 Code trials, recovery tests and remaining limits.
 | Exchange work offline | [Offers](docs/offers.md) and [optional signatures](docs/signatures.md) |
 | Version local configuration | [Private files](docs/private.md) and [recipient changes](docs/rotation.md) |
 | Survive a machine loss | [Inspect](docs/inspection.md), [back up](docs/incremental.md), [pack an update](docs/pack.md), [recover](docs/recovery.md) or [extract selected paths](docs/extraction.md) |
+| Test a second installation | [Rehearse recovery with the sender offline](docs/machine-recovery.md) and [check the physical host results](docs/validation.md#physical-host-recovery) |
 | Integrate a runner | [Snapshot format](docs/format.md), [receipts](docs/milestone-1.5.md), [attempt protocol](docs/milestone-2.md) and [Git endpoints](docs/git-endpoints.md) |
 
 **Keep secrets separate.** Ordinary snapshots, checkpoints and runner

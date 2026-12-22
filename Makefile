@@ -159,6 +159,17 @@ check-dev: all check-local
 check-guides: all
 	$(PYTHON) tests/guides.py
 
+# Rehearse the inter-machine protocol locally with a disposable identity.
+# Set SLOP_SOURCE to a clean tree to run without a seeded Yard checkout.
+.PHONY: check-drill
+check-drill: all
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf -- "$$tmp"' EXIT; \
+	src="$(SLOP_SOURCE)"; \
+	if test -z "$$src"; then \
+	  src="$$tmp/compiler"; ./dev compiler restore "$$src" >/dev/null; \
+	fi; \
+	$(PYTHON) tests/host_recovery.py rehearse --compiler "$$src" --compiler-id "$$(cat slop.snapshot)"
+
 # Only preparation needs project history. Exercise the original single-file
 # reader against new saves with no Git, Slop or other tools on PATH.
 check-v1: all

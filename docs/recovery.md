@@ -12,6 +12,8 @@ programs it is willing to run.
 
 For repeated backups, see [incremental transfer and retention](incremental.md).
 Both layouts use the same generation IDs, verification and restore commands.
+Before relying on a second installation, [rehearse a handoff](machine-recovery.md)
+with disposable keys, a paused worker and a small update to verify on return.
 
 ## Save one generation
 

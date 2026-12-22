@@ -1,8 +1,10 @@
 """Run the documented local workflows in fresh directories with synthetic data."""
 
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +46,33 @@ def exercise(blocks, cwd=ROOT):
         return result.stdout
 
 
+def handoff(source, compiler, runtime=None):
+    """Play both operators, copying media and reading IDs from separate receipts."""
+    receiver, sender, prepare, recover, confirm = commands(source / "docs/machine-recovery.md")
+    sender = sender.replace("./dev compiler restore", "cp -a " + shlex.quote(str(compiler.resolve())))
+    steps = [
+        receiver, sender,
+        'cp "$receiver/recipients" "$sender/recipients"',
+        prepare,
+        'cp -a "$sender/media" "$receiver/media"',
+        """INPUT_ID=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["input"])' < "$sender/receipt.json")""",
+        recover,
+        'cp -a "$receiver/delivery" "$sender/delivery"',
+        """RESULT_ID=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["result"])' < "$receiver/receipt.json")""",
+        'rm "$receiver/device.key"',
+        confirm,
+    ]
+    if runtime:
+        tools = shlex.quote(str((runtime / "bin").resolve()))
+        trial = "python3 tests/host_recovery.py"
+        steps = [step.replace("./dev ", tools + "/yard-project ")
+                     .replace(trial, trial + " --tools " + tools) for step in steps]
+    output = exercise(steps, cwd=source).splitlines()
+    receipt, accepted = map(json.loads, output[-2:])
+    if accepted["confirmed"] != receipt["generation"] or accepted["decisions"] != 4:
+        raise ValueError("guide did not verify the returned history")
+
+
 def installed_guides(source, runtime):
     """Run the same trusted examples with the tools in the extracted package."""
     names = ["yard-first", "preview", "combination", "extraction", "offers"]
@@ -59,6 +88,9 @@ def installed_guides(source, runtime):
             exercise(installed, cwd=runtime)
         except ValueError as error:
             raise ValueError(f"installed {name} trial failed. {error}") from error
+    if "signatures" in names and "private" in names and (source / "docs/machine-recovery.md").exists():
+        handoff(source, source.parent / "slop", runtime)
+        names.append("machine-recovery")
     return names
 
 
@@ -98,6 +130,10 @@ class Guides(unittest.TestCase):
     def test_direct_signatures(self):
         self.assertTrue(shutil.which("ssh-keygen"), "check-guides requires ssh-keygen")
         exercise(commands(DOCS / "signatures.md"))
+
+    @unittest.skipUnless(os.environ.get("SLOP_SOURCE"), "provide a clean SLOP_SOURCE for the handoff")
+    def test_machine_recovery(self):
+        handoff(ROOT, Path(os.environ["SLOP_SOURCE"]))
 
     def test_private_history(self):
         for tool in ("age", "age-keygen"):

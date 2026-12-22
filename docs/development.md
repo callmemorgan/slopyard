@@ -75,6 +75,16 @@ examples, including the private history and signed exchange trials.
 It requires `age`, `age-keygen` and `ssh-keygen`. Each example gets a
 private temporary home and synthetic data. The guides are executable
 code. Run this target only on source you trust.
+
+Use `make check-drill` for a [recovery rehearsal](machine-recovery.md)
+with the same three external programs. It restores the pinned compiler
+from your Yard store. In a fresh build or worker directory, pass
+`SLOP_SOURCE=/absolute/path/to/clean/slop` for the unbuilt source
+in addition to `SLOP_DIR` for the built toolchain.
+The same `SLOP_SOURCE` enables the handoff example in `make check-guides`.
+The release test runs this guide against the installed binaries when
+all three external programs are available.
+
 Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.
 They are unsuitable for untrusted submissions.

@@ -115,6 +115,8 @@ jobs:
           ./dev backup "$RUNNER_TEMP/vault" --expect "$generation"
           ./yard restore-runner "$RUNNER_TEMP/vault" "$generation" "$RUNNER_TEMP/replacement"
           ./dev --runner "$RUNNER_TEMP/replacement" inspect --expect "$generation" | cmp - "$RUNNER_TEMP/ready.json"
+      - name: Rehearse a second installation with disposable identities
+        run: make check-drill SLOP_SOURCE="$RUNNER_TEMP/restored-compiler"
       - name: Build a local release from the recovered runner and check both archives
         shell: bash
         run: |

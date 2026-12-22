@@ -105,6 +105,57 @@ Its planned union of 79,090 objects and 965,552,284 payload bytes matched
 the installed copy. Each restored history matched its original inspection
 report with no access to the sender.
 
+## Physical host recovery
+
+On December 21, 2026 (Pacific), the [offline handoff](machine-recovery.md)
+ran across three physical machines. The sender created synthetic work
+and removed its temporary runner and signing keys before recovery. The
+same x86-64 workstation backup went to two laptops.
+
+- A native Ubuntu x86-64 installation on a second computer returned a
+  6,305-byte update pack.
+- A Debian ARM64 Linux guest on an Apple Silicon laptop returned a
+  5,913-byte pack. Apple Virtualization ran the guest on ARM hardware
+  with no virtual network device or shared host directory. This trial
+  covers Linux on ARM64. Native macOS remains untested.
+- The ARM64 guest also prepared a new backup and powered down. The
+  Ubuntu laptop recovered that backup. A fresh ARM64 boot and the
+  original workstation each verified the 6,241-byte return pack.
+
+Both laptops compiled the single-file C reader, restored the pinned
+Slop M33 source from the test vault and reproduced the compiler seed
+and core header. All 29 examples passed. Both generated Yard C with
+SHA-256 `531ba233011f0ea544c6a4420b7e752a56a583da60e5facf592d82f23021d0c8`.
+Trusted Yard build inputs and host tools were supplied separately.
+
+Two host requirements surfaced. The minimal guest needed the standard
+`/dev/fd` link to procfs. On Ubuntu the checker needed permission to
+execute a sealed file. A transient user service let the checker run
+with the host's normal policy. It denied socket creation and network
+connections while allowing anonymous local socket pairs used by two
+Slop worker examples. The trial checked refusals for IPv4, IPv6 and
+named Unix sockets inside the service.
+
+The x86-64 and ARM64 senders supplied 6,737,008 and 6,736,911 bytes of
+regular files respectively, including the encrypted trial vault, offers
+and receipts. These counts exclude the installation and transport
+framing. Each return also included a JSON receipt under 6 KiB.
+
+All three receivers preserved the initial inspection report and
+recovered a checkpoint, verified a signed offer, repeated the local
+check, finished the paused task and completed a new one. Each rejected
+a missing blob, changed rule, unknown signer, unchecked adoption and
+wrong decryption key. Independent return verification found eight
+attempts, six passing check records and four decisions. All three
+produced snapshot
+`945d3e09d4e1ebe19e858fffd550fc816fc2f629d5e286480a490d7f32961313`.
+The history IDs differed because the test roots and evidence differed.
+
+One operator coordinated the trials. Disposable recipient keys stayed
+on their own machines and were removed with the temporary directories.
+No live project history or existing private vault moved. Test a real
+backup, independent key custody and a second operator separately.
+
 ## What to repeat before relying on an installation
 
 - Run [the host check](installation.md#check-a-new-host) in the intended
@@ -116,6 +167,7 @@ report with no access to the sender.
   finish a checkpointed task across the rebuild.
 - Verify a [release](release.md) against the full package ID, then
   rebuild on the same toolchain to compare all four executables.
-- Test physical machine loss and independent key recovery separately.
+- Run `make check-drill` and then [test a second host](machine-recovery.md).
+  Test physical machine loss and independent key recovery separately.
   Process interruption tests cannot reproduce every power failure or
   prove durability of storage hardware.
