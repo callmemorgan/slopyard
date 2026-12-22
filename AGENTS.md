@@ -17,6 +17,9 @@ had never existed and humans had never written software?”
   fixed outputs. Check the verdict and inspect the result before choosing
   it with `./dev adopt NAME`. Retain the working directory if it contains
   unfinished work. Checkpoints include scratch files and are unencrypted.
+- To review bytes before submission, use [`./dev preview NAME`](docs/preview.md)
+  and `./dev finish NAME --expect SNAPSHOT`. Use `./dev review NAME` for
+  frozen results, including after cleanup.
 - `./dev queue --overlaps` lists actual path conflicts on the active
   decision. To take several results together, [combine](docs/combination.md)
   and check them before adopting any of the individual answers.
@@ -29,8 +32,10 @@ had never existed and humans had never written software?”
   For repeated backups use a separate [incremental vault](docs/incremental.md)
   with `./dev backup VAULT --incremental`. Keep it private.
 - `make check` exercises storage, runner and recovery. `make check-dev`
-  tests the project helper against a disposable Git mirror. Use an absolute
-  `SLOP_DIR` pointing at the built compiler when building inside an attempt.
+  tests the project helper against a disposable Git mirror. On reviewed
+  source, `make check-guides` runs the documented trials with temporary
+  projects and keys. Use an absolute `SLOP_DIR` pointing at the built
+  compiler when building inside an attempt.
 - For another project, [start with a folder](docs/yard-first.md) or
   use [a Git mirror profile](docs/projects.md). Keep checks and the runner
   outside the source. Review incoming code before executing checks.

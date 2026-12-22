@@ -1,31 +1,40 @@
 # Yard
 
-Yard is an experimental local version store for software agents, built with [Slop](https://github.com/callmemorgan/sloplang). Give eight agents the same starting snapshot and each gets an independent directory. Each agent edits ordinary files. A runner builds a candidate from the selected outputs, checks it in a fresh directory, and remembers the result after the workspace is gone.
+Yard is a local version store for software agents, written in [Slop](https://github.com/callmemorgan/sloplang).
+Give several workers the same input. Each edits ordinary files in a separate
+directory. The runner saves the selected outputs, checks a fresh copy and
+records a verdict. You can review what changed and choose the next input
+after every worker directory is gone.
 
-A save takes a directory and returns one immutable snapshot ID. Identical trees produce the same ID even in different working directories. Changes to file bytes, executable bits, names, links or empty directories produce different IDs. Restore writes to a new directory. There is no repository initialization, staging area or current branch.
+[Start with a folder](docs/yard-first.md) · [Install a release](docs/installation.md) · [Build from source](#build) · [Roadmap](docs/roadmap.md)
 
-**Early development.** Use trusted workers, quiet source trees and independent backups. Separate directories prevent accidental interference. They provide no security sandbox. Ordinary snapshots, checkpoints and runner backups are plaintext. By default Yard refuses `.git`, `.yard`, `.env`, `.env.*` and its storage markers. You can approve [exact template bytes](docs/projects.md#templates-are-explicit-inputs) for `save`. It does not detect sensitive data elsewhere or apply ignore files.
+**Experimental on Linux.** Use trusted workers, quiet source trees and
+independent backups. A workspace protects workers from accidentally
+editing one another's files. It provides no sandbox. Checks execute with
+the runner's permissions.
 
 ## Project status
 
-- [Preview a result](docs/preview.md) from an open workspace. Bind submission to the reviewed snapshot ID with `finish --expect` before any check runs.
-- [Live work queue](docs/queue.md) shows open work and passing candidates on the current decision. Add `--overlaps` to spot workers that changed the same paths.
-- [Combine results](docs/combination.md) from several workers, inspect their joint effect and check the whole tree before making a single adoption decision. The runner retains each contributor's evidence.
-- [Start with a folder](docs/yard-first.md) using `./dev create PROJECT --source FOLDER --check PROGRAM`. Review a frozen result and restore any adopted version without a Git mirror.
-- [Direct handoffs](docs/offers.md) send one result between independent runners without Git or a shared store. Optional [OpenSSH signatures](docs/signatures.md) let the recipient verify the signer and project scope before deciding whether to trust the local candidate.
-- [Private configuration](docs/private.md) versions selected `.env` files in a separate encrypted vault. Save a [personal profile](docs/private.md#remember-the-selection-outside-the-project) once, then run `./dev private PROFILE save`. Transfer the encrypted history or [export just one version](docs/rotation.md) for another device.
-- [Verification inputs](docs/evidence.md) record the compiler or rules a checker depends on. `./dev evidence NAME` compares an attempt with the tools on this machine without running them.
-- [Incremental backups](docs/incremental.md) copy missing objects into a private vault. [Packs](docs/pack.md) move a small change between offline vaults with a shared base. Each installed generation restores independently.
-- [Hosting another project](docs/projects.md) separates its source, local Yard runner and trusted verification programs. Run `./dev --project FILE` with a trusted profile. The [T3 Code example](examples/t3code) uses a Git mirror, digest-pinned environment templates, [parent-relative links](docs/format.md#parent-relative-links) and the project’s own changed-file checks.
-- [Offline recovery](docs/recovery.md) exports a stopped runner and its store as a verified generation. Restore both together on a fresh machine and give a new attempt trusted checker paths with `--rebind`. The project helper also saves and restores the compiler source pinned by the adopted project.
-- [Recovery inspection](docs/inspection.md) checks the full history of a stopped runner and its source store. `yard inspect` identifies the generation and verifies the referenced bytes. `./dev inspect` also checks whether the store contains the compiler source pinned by the adopted Yard tree.
-- [GitHub integration](docs/github.md) imports PRs and branches as unverified proposals, checks an explicitly trusted snapshot, and publishes adopted source to a GitHub branch. Run `./dev github --help` from the mirror checkout.
-- [Developing Yard with Yard](docs/development.md) uses a local runner for changes to this project. The optional `./dev` helper starts a task from the last adopted source, runs the project checks and can export a verified patch for the public Git mirror.
-- [Replay and undo](docs/composition.md) apply a passed attempt's file changes or their inverse to another snapshot. The resulting candidate must pass its own checks before adoption.
-- [Local adoption](docs/adoption.md) lets a runner select a passing result as the next starting point. A second worker cannot silently replace that choice.
-- [Milestone 2](docs/milestone-2.md) implements isolated workspaces, recoverable attempts, scoped results and independent checks. A passing candidate still needs a separate decision before anyone adopts it.
-- [Milestone 1.5](docs/milestone-1.5.md) implements local handoffs and explicit policy checks. The v1 snapshot format and the original six commands keep their existing output.
-- [Git endpoints and migration](docs/git-endpoints.md) covers the full-tree adapter and design options for filtered endpoints and archival imports.
+You can run a project without Git or a server. Yard uses this workflow
+for its own [development](docs/development.md). The public Git repository
+is a [mirror](docs/github.md). See the [validation notes](docs/validation.md)
+for the T3 Code trials, recovery tests and remaining limits.
+
+| When you want to… | Start here |
+| --- | --- |
+| Give a worker a task | [Create a project](docs/yard-first.md) or [connect an existing checkout](docs/projects.md) |
+| See what is ready | [Queue and overlapping paths](docs/queue.md), [preview and guarded submission](docs/preview.md) |
+| Decide what to keep | [Check inputs](docs/evidence.md), [combine results](docs/combination.md), [adopt](docs/adoption.md), [replay or undo](docs/composition.md) |
+| Exchange work offline | [Offers](docs/offers.md) and [optional signatures](docs/signatures.md) |
+| Version local configuration | [Private files](docs/private.md) and [recipient changes](docs/rotation.md) |
+| Survive a machine loss | [Inspect](docs/inspection.md), [back up](docs/incremental.md), [pack an update](docs/pack.md), [recover](docs/recovery.md) or [extract selected paths](docs/extraction.md) |
+| Integrate a runner | [Snapshot format](docs/format.md), [receipts](docs/milestone-1.5.md), [attempt protocol](docs/milestone-2.md) and [Git endpoints](docs/git-endpoints.md) |
+
+**Keep secrets separate.** Ordinary snapshots, checkpoints and runner
+backups are plaintext. Yard refuses `.git`, `.yard`, `.env`, `.env.*`
+and its own storage markers by default. Only approve
+[reviewed templates](docs/projects.md#templates-are-explicit-inputs).
+Yard does not read ignore files or detect sensitive data elsewhere.
 
 ## Build
 
@@ -47,11 +56,20 @@ make check
 
 Use [`./dev doctor PARENT`](docs/installation.md#check-a-new-host) on the intended filesystem to try a complete assignment and recovery with disposable data.
 
-If an earlier checkout already occupies that directory, keep it and export `SLOP_DIR="$PWD/.toolchain/slop-$(cat slop.version)"` before the commands above. For an existing build of the pinned revision, set `SLOP_DIR` to its absolute path and skip the download. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
+If `.toolchain/sloplang` contains an earlier compiler, keep it and export
+`SLOP_DIR="$PWD/.toolchain/slop-$(cat slop.version)"` before the build
+commands. Keep that setting for the project driver. For an existing build
+of the pinned revision, set `SLOP_DIR` to its absolute path and skip the
+download. Tests prefer the system Python where available. Set
+`PYTHON=/path/to/python3` to choose another interpreter.
 
 The compiled commands run without a Slop installation. Each build keeps `yard`, `yard-io`, `yard-recover` and `yard-run` together in `build/runners/` and switches the `./yard` link after verifying the set. To install elsewhere, copy all four executables from the directory containing the resolved `yard` executable. The runner uses Linux directory locks and executable, sealable memory files for its verifier programs.
 
-For private configuration, install [age](https://github.com/FiloSottile/age) and run `make check-private`. The [two-device walkthrough](docs/private.md#try-a-private-version) uses temporary keys and sample data.
+For private configuration, install [age](https://github.com/FiloSottile/age)
+and run `make check-private`. The [two-device walkthrough](docs/private.md#try-a-private-version)
+uses temporary keys and sample data. With `age`, `age-keygen` and
+`ssh-keygen` installed, run `make check-guides` to exercise the documented
+workflows on disposable projects.
 
 ## Try an agent workspace
 
@@ -81,6 +99,11 @@ Look for `"terminal":true` and `"status":"passed"`. The candidate ID still resto
 
 ## Try a round trip
 
+A save returns an immutable snapshot ID. Identical trees produce the
+same ID in different working directories. Changes to file bytes, execute
+bits, names, link targets or empty directories produce a new ID. Restore
+always writes to a new directory.
+
 ```sh
 demo=$(mktemp -d)
 mkdir "$demo/input"
@@ -105,6 +128,7 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard diff STORE OLD NEW` | One JSON record per changed path, sorted by raw path bytes |
 | `yard verify STORE ID` | Verified snapshot ID |
 | `yard restore STORE ID DEST` | Restored snapshot ID |
+| `yard extract STORE ID DEST --entry PATH` | [Receipt](docs/extraction.md) for just the selected entries and required parents. Use `--tree DIR` to include descendants. |
 | `yard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]` | One JSON capture receipt |
 | `yard resolve STORE ALIAS OPERATION [PRIOR_ID]` | Snapshot ID after checking the receipt on stdin and verifying the stored bytes |
 | `yard seed STORE RUNS SNAPSHOT` | Initial local decision |
@@ -117,12 +141,16 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard pack VAULT BASE TARGET FILE [--dry-run] [--require SNAPSHOT]...` | A [compact transfer](docs/pack.md) receipt with the exact delivery size |
 | `yard unpack FILE TARGET VAULT [--require SNAPSHOT]...` | A receipt after verifying the base, reconstructing the target and publishing its full index |
 | `yard retention VAULT [--keep GENERATION]...` | Read-only reachability and byte counts for an incremental vault |
+| `yard copy-vault SOURCE NEW_VAULT --keep GENERATION [--dry-run]` | A plan or receipt for a new independent vault. Repeat `--keep` to retain several generations. |
 | `yard verify-backup VAULT GENERATION [--require SNAPSHOT]...` | A receipt after checking the exact archive layout, history and bytes |
 | `yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...` | A new local runner and its recovery receipt |
 
 Diff records use `path_hex` for arbitrary POSIX filename bytes. For example, `76616c7565` means `value`. Each side is either `null` for an absent entry or an object with `kind` and `id`. A directory's ID is `null`. A rename appears as a removal and an addition. Errors return a nonzero exit status with diagnostics on stderr.
 
 ## Hand a result to another worker
+
+Use a receipt when the next worker can access the same stored bytes.
+For a worker with a separate store, send an [offer](docs/offers.md).
 
 Using the same demo directory, let the runner name the store `builds` and the operation `build-17/attempt-1`. Keep the receipt outside the input directory.
 
@@ -193,7 +221,18 @@ unchanged inputs the second command reports `"copied_bytes":0`.
 make bootstrap
 ```
 
-This exercises the complete loop. It exports tracked sources from the two checkouts, takes Git and Python off the build path, captures both trees and resolves their receipts. It transfers a full backup into an incremental vault, packs the checkpoint update for a second vault and removes the sender. The receiver installs the pack, removes the base index and confirms zero payload bytes on retry. With the original runner and store gone, the independent reader restores both projects directly from the pool. The test compares the recovered files and executable bits, builds and tests Slop, then builds Yard with that restored compiler. The new Yard must reproduce both original IDs, verify both original receipts, and finish a checkpointed task using a moved verifier and rules file.
+This exports both tracked source trees, takes Git and Python off the
+build path, captures the inputs and resolves their receipts. The trial
+moves a full backup into an incremental vault and sends the checkpoint
+update as a pack. After the sender disappears, the receiver installs
+the pack, keeps the target generation independently and verifies that
+an unchanged retry copies zero payload bytes.
+
+With the original runner and store gone, the standalone reader restores
+both projects. The test compares files and executable bits, rebuilds
+Slop and uses it to build Yard. The new runner must reproduce both
+source IDs, verify both receipts and finish a checkpointed task with
+a relocated verifier and rules file.
 
 The [compiler source snapshot ID](slop.snapshot) identifies the files and directories in the pinned Slop checkout. CI checks it independently of the download location. Bootstrap compares the original and rebuilt inspectors using a temporary store. For offline recovery, [save the pinned compiler in your own store](docs/inspection.md#the-yard-project).
 
@@ -201,11 +240,15 @@ Run `make check-v1` from a checkout containing the original Yard commit to exerc
 
 ## Implementation boundaries
 
-- The [Slop CLI](src/yard.slop) delegates runner policy and receipts to [handoff](src/handoff.slop). [Workspace](src/workspace.slop) traverses inputs. [History](src/history.slop) encodes manifests and compares their sorted entries.
+- The [Slop CLI](src/yard.slop) delegates receipts to [handoff](src/handoff.slop). [Workspace](src/workspace.slop) traverses inputs. [History](src/history.slop) encodes manifests and compares their sorted entries.
 - The [store](src/store.slop) handles immutable objects. The [file bridge](src/files.slop) schedules up to eight [native writers](native/io.c) at a time. Slop records their results in path order.
 - The [generation planner](src/generation.slop) selects durable files from the verified graph. [Backup and restore](src/backup.slop) check each copy before the [native bridge](native/backup.c) publishes it.
 - The [transfer index](src/catalog.slop) names each scoped object. The [receiver](native/pool.c) installs missing bytes. [Retention](src/retention.slop) accounts for the union of verified generations.
 - The [C reader](native/recover.c) validates and reconstructs a tree without a Slop installation. The writer also uses the same decoder to check the manifest and referenced blobs before installation.
 - The [Slop runner](src/runner.slop) controls attempts and [selects outputs](src/projection.slop). The native helpers provide [durable file operations](native/session.c) and [verifier execution](native/check.c).
 
-A completed manifest is the unit of visibility. An interrupted save may leave unreferenced blobs. Filesystem traversal does not freeze other writers, and reads assume an immutable store. This milestone does not implement automatic capture, distributed synchronization, general store encryption, sandboxing or semantic merge.
+A completed manifest makes a snapshot visible. An interrupted save can
+leave unreferenced blobs. Filesystem traversal does not freeze writers,
+and reads assume an immutable store. Automatic synchronization, semantic
+merge, sandboxing and encryption of ordinary snapshots remain outside
+the [current scope](docs/roadmap.md).

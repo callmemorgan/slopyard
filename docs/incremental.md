@@ -171,3 +171,44 @@ allocation. Unreferenced files are counted by length. They receive no
 integrity verdict until a transfer tries to reuse them. A reader or an
 interrupted writer may still need these bytes. Reclamation would require
 coordination with both. Retention reports grant no permission to delete.
+
+## Copy a retained set to a new vault
+
+Use `copy-vault` to keep selected generations together in one independent
+incremental vault. Stop writers. Identify the generations with trusted
+IDs and choose a new location outside the original. The command leaves
+the source untouched. It does not expire generations or delete data.
+
+```sh
+./yard copy-vault "$vault" "$fresh" --keep "$first" --keep "$second" --dry-run
+./yard copy-vault "$vault" "$fresh" --keep "$first" --keep "$second"
+./yard verify-backup "$fresh" "$first"
+./yard verify-backup "$fresh" "$second"
+```
+
+Supply one or more distinct `--keep` IDs. A plan creates nothing.
+Both forms verify each selected index and all of its referenced bytes.
+An unreadable **unselected** generation does not block the rescue of
+other generations. Use `retention` to check the entire source vault.
+A corrupt shared object still blocks every selection that needs it.
+
+The `vault-copy.v1` reply has status `planned` or `created`. It lists
+the selected `generations` in ID order, with per-generation counts and
+`index_bytes`. The `payload` total counts each required object once in
+its storage area. It excludes index sizes and filesystem overhead.
+Each selected generation carries its complete history, including the
+source snapshots and checkpoint contents it names. This operation
+provides no redaction.
+
+The writer copies into a private sibling of the requested destination.
+It verifies the selected generations in that directory, checks the
+object totals and publishes the whole set with one no-replace rename.
+The original media can then be taken offline for a restore drill.
+Keep independent backups on separate media.
+
+If interrupted, a private `.yard-restore-*` directory may remain. Leave
+it private. If the destination is absent, retry the original command.
+A retry builds a fresh stage. If a destination appeared, compare
+`yard retention` there with the planned IDs and verify each generation
+before relying on it. Never treat an occupied destination as evidence
+that the intended copy won a race.

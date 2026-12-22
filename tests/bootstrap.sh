@@ -158,7 +158,13 @@ generation=${BASH_REMATCH[1]}
 "$project/yard" pack "$sender" "$initial" "$generation" "$tmp/delivery" --require "$yard_id" > /dev/null
 rm -rf -- "$sender" "$vault"
 "$project/yard" unpack "$tmp/delivery" "$generation" "$pool" --require "$slop_id" > /dev/null
-rm -rf -- "$pool/$initial" "$tmp/delivery"
+retained=$tmp/retained
+"$project/yard" copy-vault "$pool" "$retained" --keep "$generation" --dry-run > /dev/null
+[[ ! -e "$retained" ]] || fail "vault plan made changes"
+"$project/yard" copy-vault "$pool" "$retained" --keep "$generation" > /dev/null
+[[ ! -e "$retained/$initial" ]] || fail "copied an unselected index"
+rm -rf -- "$pool" "$tmp/delivery"
+pool=$retained
 printf 'Packed transfer without the sender passed.\n'
 repeat=$("$project/yard" backup "$store" "$runs" "$pool" --incremental --expect "$generation")
 [[ $repeat == *'"copied_bytes":0,'* ]] || fail "repeated transfer copied payload"

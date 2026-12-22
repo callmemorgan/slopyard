@@ -424,10 +424,42 @@ bool yard_publish(int parent, const char *name, const char *leaf, bool restore)
     return !rc;
 }
 
+/* Assemble an entire selected vault beside a new destination. Slop
+ * authorizes the final rename only after re-reading every staged index. */
+static void vault_copy(char **argv)
+{
+    const char *leaf;
+    int parent = yard_destination(argv[3], argv[2], &leaf);
+    if (!strcmp(argv[1], "backup-vault-plan")) {
+        puts("ok");
+    } else if (!strcmp(argv[1], "backup-vault-stage")) {
+        char nonce[33];
+        int dir = yard_stage(parent, true, nonce);
+        close(dir);
+        sync_dir(parent);
+        puts(nonce);
+    } else {
+        char name[sizeof(RESTORE) + TOKEN];
+        stage_name(name, argv[4], true);
+        int dir = directory(parent, name);
+        struct stat st;
+        if (fstat(dir, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || !exists(dir, POOL))
+            errx(1, "expected a private vault stage");
+        sync_dir(dir);
+        close(dir);
+        yard_publish(parent, name, leaf, true);
+        puts("ok");
+    }
+    close(parent);
+}
+
 int yard_backup(int argc, char **argv)
 {
     umask(0077);
-    if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage") ||
+    if ((argc == 4 && (!strcmp(argv[1], "backup-vault-plan") || !strcmp(argv[1], "backup-vault-stage"))) ||
+        (argc == 5 && !strcmp(argv[1], "backup-vault-publish")))
+        vault_copy(argv);
+    else if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage") ||
         !strcmp(argv[1], "restore-pool"))
         prepare(argc, argv, argv[1][0] == 'r');
     else if (argc == 3 && !strcmp(argv[1], "backup-check")) {

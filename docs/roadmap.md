@@ -1,0 +1,91 @@
+# Yard roadmap
+
+**Local pilot.** A trusted Linux runner can own a project's
+working history, including parallel attempts, failed checks and decisions.
+It can recover from a separate vault and exchange selected changes with
+another runner. Use independent backups. Keep the existing publication
+path for as long as other tools depend on it.
+
+The question behind a milestone is simple. If Git had never existed and
+humans had never written software, would a team of workers still need
+this? Workers need to know which inputs they received, what they may
+return, what ran, what became the next input and how to recover it.
+Those questions guide the order below.
+
+## What works now
+
+| Need | Available behavior |
+| --- | --- |
+| Start from ordinary files | [Folder projects](yard-first.md) and independent [workspaces](milestone-2.md). Git is optional. |
+| Keep the intended change | [Preview](preview.md), guard the exact result, [check the tools](evidence.md) and explicitly [adopt](adoption.md). Scratch stays outside the result. |
+| Coordinate concurrent work | [See conflicting paths](queue.md), [combine passing results](combination.md) and check the whole proposal. [Replay and undo](composition.md) produce new evidence. |
+| Move between installations | [Offer selected changes](offers.md) with optional [signer policy](signatures.md). The recipient reviews the local candidate before execution. |
+| Recover a lost machine | [Inspect](inspection.md), make an [incremental backup](incremental.md), [pack updates](pack.md), [restore](recovery.md) or [rescue selected paths](extraction.md). |
+| Separate private material | [Encrypt selected configuration](private.md) in an independent vault. [Change recipients or export one version](rotation.md) without adding secrets to the public tree. |
+| Use Yard for Yard | [Develop locally](development.md), [publish adopted files](github.md), and [build a release](release.md) from recovered Yard and Slop sources. |
+
+See the [validation notes](validation.md) for exactly what has been
+exercised, including the [T3 Code project](../examples/t3code).
+
+## 1. Recover on a different machine
+
+The local trials have moved tools and restored history on the same
+physical host. The next acceptance test uses a separate Linux machine
+and independently stored media.
+
+1. Provision a trusted [runtime or offline source kit](installation.md).
+   Run `doctor` on the destination filesystem before importing real work.
+2. With the sender unavailable, check the expected generation, compiler
+   source and selected decision. Recover an unfinished checkpoint and a
+   previously checked candidate. Rebind the trusted verification programs.
+3. Require the same selected bytes and history. Fail closed for an altered
+   input, an unrecognized signer and a missing backup object. Complete
+   one new checked task without consulting the sender.
+4. Recover a synthetic private file with a separately provisioned
+   recipient. Verify its absence from every ordinary artifact.
+
+Exit when a second operator can do this from the published instructions
+and recorded IDs. Capture which files must be provisioned separately and
+how much data must be copied.
+
+## 2. Keep storage predictable
+
+A running project accumulates checkpoints, frozen candidates and backup
+generations. [Retention accounting](incremental.md#estimate-retention)
+and `copy-vault` already let an operator plan and verify an independent
+copy of selected generations. Neither command removes data.
+
+Measure a month of actual work, including failed attempts, on a separate
+pilot. Report how much space belongs to selected source, private
+checkpoints, superseded work and unreferenced objects. Exercise a
+restart after interrupted copying on nearly full storage. Any future
+reclamation command needs to coordinate with readers, pin the exact
+reviewed plan and prove a recoverable copy exists before removing a
+single object. Keep reclamation disabled until those tests pass.
+
+## 3. Resolve competing results
+
+Use the actual overlaps reported by the queue. Let a resolver receive
+the shared base, selected competing entries and the original evidence.
+Check its result against the exact current decision. Preserve which
+answers contributed and which paths required new work.
+
+Acceptance cases include a file versus a directory, a changed link
+target, removal versus an edit, identical results from different workers
+and a change that breaks a joint check despite touching a different path.
+A later decision must invalidate a stale selection even if bytes recur.
+
+## Deliberate limits
+
+- Keep the existing v1 snapshot IDs and the v2 extension for parent
+  links. A new storage optimization must leave both independently
+  recoverable by the single-file C reader.
+- An offer can identify a signer. Only explicit local trust permits
+  execution. A checksum does not decide whom to trust.
+- A runner is not a sandbox. Before hosting untrusted work, define the
+  execution boundary, key custody and resource limits, then test them on
+  a separate host. No always-on service or automatic publishing is needed
+  for the local pilot.
+- A Git mirror carries adopted source. It cannot reconstruct attempts,
+  failed work, trusted checkers or private files. Keep [migration and
+  projection designs](git-endpoints.md) separate from recovery promises.

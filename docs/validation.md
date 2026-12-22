@@ -1,0 +1,99 @@
+# Validation notes
+
+These local Linux trials cover a real project and several recovery
+scenarios. They used disposable runners and private temporary directories.
+No change went back to the T3 Code project.
+
+## Real project import
+
+The [T3 Code example](../examples/t3code) uses revision
+[`43ef78bf4e62`](https://github.com/pingdotgg/t3code/commit/43ef78bf4e62bd30402a93f3601c0bafd7a3892a).
+A separate [comparison program](../tests/t3code.py) read the raw Git
+objects and checked every path, file, executable bit and link. The
+input had 40,833 ordinary files, 66 executables, 27 parent-relative
+links and 5,993 directories. Four reviewed environment templates were
+admitted by exact digest.
+
+The verified Git tree was `b965fdd8fccf88ccf497d2128addde9e2466fc93`.
+Its Yard snapshot was
+`986958c6ad862031acd060f6590d6c531d63f1f5ccc93c5a2f7da4c7dba5a8d3`.
+Different Git histories can share this tree and snapshot.
+
+## Using the project's own checker
+
+The pilot used Node 26.14.0 and pnpm 12.26.0. We populated a disposable
+dependency store from the frozen lockfile with install scripts disabled.
+For execution, a separate Linux environment had networking disabled and
+no access to the original checkout. That isolation came from the test
+setup. Yard itself does not isolate host processes.
+
+1. The first documentation edit exposed a pnpm wrapper that worked
+   through a shell but failed direct execution. We kept the failed
+   attempt, provisioned the native pnpm executable and rechecked the
+   same frozen bytes. T3 Code selected formatting, which passed.
+2. A second worker added one test for terminal label numbering in
+   `packages/shared/src/terminalLabels.test.ts`. Git, Node and pnpm
+   were named verification inputs. T3 Code's `check:changed` ran
+   formatting, its static check, Knip, HTML preview asset validation,
+   i18n, Astro checks and tests in two files. All passed.
+3. The runner adopted both results in order. Its three decisions
+   (including the seed) and inspection report matched a fresh restore
+   from the incremental vault. Moving the checker and two tools produced
+   `relocated` evidence. With the same files at their new locations, an
+   undo passed the affected checks again. Adopting it in the restored
+   runner reproduced the exact snapshot after step 1. The original
+   runner still selected step 2.
+
+These are changed-file checks. The trial did not run all T3 Code tests,
+build all its applications or publish anything.
+
+## Parallel work and transport
+
+Separate trials used a small trusted document checker so concurrency and
+transport could be tested independently of the JavaScript build.
+
+- Eight assignments changed eight different documents. The runner
+  verified each result, checked their combination and adopted it in a
+  single decision. The inverse reproduced the original source ID.
+- Another runner accepted a signed document change while retaining
+  its unrelated local edit. A recovered receiver could reverify the
+  stored proof without the sender's private key.
+- A one-document pack occupied 10,480 bytes with a shared base. The
+  eight-result pack occupied 72,830 bytes, including the changes to
+  nine snapshot manifests. The reconstructed generations used ordinary
+  indexes. They remained readable without the sender or the base index.
+- The standalone reader extracted a document and two required parent
+  directories from the 46,919-entry combined tree. Review exported
+  eight changed documents on each side. Their bytes and modes matched
+  the complete source trees.
+
+## Local storage observations
+
+One initial incremental transfer on local Btrfs involved 39,539 objects
+and 469,588,795 payload bytes. A serial sync run took 52.6 seconds. Two
+runs with a bounded window of 32 pending syncs each took about 6.1
+seconds. Repeating an unchanged backup copied zero payload bytes.
+Separate inspection of the eight-result runner took about 1.0 second
+when each distinct payload was verified once per storage area in the
+scan. Every manifest and every link placement still gets checked.
+
+The samples used one machine, different development builds, local
+storage and uncontrolled filesystem caches. Pack sizes depend on the
+selected files and prior generation. Repeat the [project exercise](../examples/t3code)
+and [backup checks](incremental.md) on the intended storage before
+planning capacity.
+
+## What to repeat before relying on an installation
+
+- Run [the host check](installation.md#check-a-new-host) in the intended
+  parent directory and restore a private test generation from separate
+  media. Retain trusted IDs outside the data being tested.
+- Run `make check check-dev check-guides` on reviewed source. For the
+  original reader and Git boundary use `make check-v1 check-git` from a
+  full checkout. Run `make bootstrap` to recover both projects and
+  finish a checkpointed task across the rebuild.
+- Verify a [release](release.md) against the full package ID, then
+  rebuild on the same toolchain to compare all four executables.
+- Test physical machine loss and independent key recovery separately.
+  Process interruption tests cannot reproduce every power failure or
+  prove durability of storage hardware.

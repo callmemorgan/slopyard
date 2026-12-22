@@ -8,7 +8,7 @@ use adoption.{decision_op,decide,decide_locked}
 use inspection.{inspect}
 use inspection_json.{Report}
 use backup.{backup,incremental,send,verify_backup,restore_runner}
-use retention.{retention}
+use retention.{retention,copy_vault}
 use private.{private_command,private_usage}
 use pack.{pack_command,pack_usage}
 use offer.{offer_command,offer_usage}
@@ -50,6 +50,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard backup STORE RUNS VAULT [--incremental [--dry-run]] [--require SNAPSHOT]... [--expect GENERATION]\n")
   buf_append(dst,"yard transfer SOURCE_VAULT GENERATION VAULT [--dry-run] [--require SNAPSHOT]...\n")
   buf_append(dst,"yard retention VAULT [--keep GENERATION]...\n")
+  buf_append(dst,"yard copy-vault SOURCE NEW_VAULT --keep GENERATION [--keep GENERATION]... [--dry-run]\n")
   buf_append(dst,"yard verify-backup VAULT GENERATION [--require SNAPSHOT]...\n")
   buf_append(dst,"yard restore-runner VAULT GENERATION DEST [--require SNAPSHOT]...\n")
   buf_append(dst,private_usage())
@@ -68,6 +69,7 @@ fn command()->Result[Bytes,Bytes] = {
   if op=="pack" || op=="unpack" { return pack_command() }
   if decision_op(op) { return decide() }
   if op=="retention" { return retention(arg(1)) }
+  if op=="copy-vault" { return copy_vault() }
   if op=="backup" || op=="transfer" || op=="verify-backup" || op=="restore-runner" { return transfer(op) }
   if op=="__adoption" { return decide_locked() }
   if runner_op(op) { return run() }

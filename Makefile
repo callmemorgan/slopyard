@@ -119,6 +119,7 @@ check-backup: all check-incremental
 
 check-incremental: all
 	$(PYTHON) tests/incremental.py
+	$(PYTHON) tests/vault_copy.py
 	$(PYTHON) tests/pack.py
 	$(PYTHON) tests/backup_crash.py
 

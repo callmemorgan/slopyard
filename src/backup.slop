@@ -9,7 +9,7 @@ use transfer.{receive,pooled}
 
 fn child(dir name:Bytes)->Bytes = join_bytes(join_bytes(dir,"/"),name)
 
-fn token(reply:Bytes)->Result[Bytes,Bytes] = {
+pub fn token(reply:Bytes)->Result[Bytes,Bytes] = {
   if reply.len!=33 || reply[32]!=10 { return Err("expected private staging name") }
   for i in 0..32 {
     if !contains("0123456789abcdef",reply[i]) { return Err("invalid private staging name") }
@@ -101,15 +101,19 @@ pub fn verify_backup(vault id:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
   Ok(receipt(g,"verified","",""))
 }
 
+pub fn restore_stage(dest nonce:Bytes)->Bytes = {
+  let slash=rfind_byte(dest,dest.len,47)
+  let parent=if slash==dest.len then "" else dest[0..slash+1]
+  join_bytes(parent,join_bytes(".yard-restore-",nonce))
+}
+
 pub fn restore_runner(vault id destination:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
   let g=read_generation(vault,id,required)?
   let dest=trim_slashes(destination)
   let op=if g.files=="" then "restore-pool" else "restore-stage"
   let input=if g.files=="" then g.index else g.files
   let nonce=token(invoke("yard-io",op,vault,id,dest,input)?)?
-  let slash=rfind_byte(dest,dest.len,47)
-  let parent=if slash==dest.len then "" else dest[0..slash+1]
-  let stage=join_bytes(parent,join_bytes(".yard-restore-",nonce))
+  let stage=restore_stage(dest,nonce)
   let copy=verify_pair(stage,id,required,false)?
   if copy.index!=g.index || (g.files!="" && copy.files!=g.files) {
     return Err("restored inventory differs from backup")
