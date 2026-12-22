@@ -275,12 +275,14 @@ static const char *run(const char *root, const char *program, const char *expect
         ssize_t n;
         close(report[1]);
         report[1] = -1;
-        /* Closed without data means exec succeeded. */
+        /* The child can stall before exec closes the pipe. Supervise it
+         * first. The only report is a single errno, which fits even if
+         * the parent does not read until after the child is reaped. */
+        const char *status = supervise(pid, seconds);
         do
             n = read(report[0], &e, sizeof(e));
         while (n < 0 && errno == EINTR && !interrupted);
-        const char *status = supervise(pid, seconds);
-        result = n > 0 ? "unavailable" : status;
+        result = n == 0 ? status : "unavailable";
     }
     for (size_t i = 0; i < FORWARDED; i++)
         sigaction(forwarded[i], &old[i], NULL);
@@ -309,9 +311,30 @@ static const char *changed(int count, char **inputs)
     return NULL;
 }
 
+/* Nested runners may inherit an outer check's roles. Only bindings in
+ * this check's plan may appear under the reserved YARD_INPUT_ prefix. */
+static void clear_input_paths(void)
+{
+    const char prefix[] = "YARD_INPUT_";
+    for (char **p = environ; p && *p;) {
+        const char *eq = strchr(*p, '=');
+        if (!eq || strncmp(*p, prefix, sizeof(prefix) - 1)) {
+            ++p;
+            continue;
+        }
+        char *name = strndup(*p, (size_t)(eq - *p));
+        if (!name || unsetenv(name) < 0)
+            err(1, "clear inherited input path");
+        free(name);
+        /* unsetenv may have moved the environment. */
+        p = environ;
+    }
+}
+
 void yard_check_run(const char *root, const char *program, const char *expected,
                     int count, char **inputs)
 {
+    clear_input_paths();
     for (int i = 0; i < count; ++i) {
         const char *name = inputs[3*i];
         char key[sizeof("YARD_INPUT_") + 64];

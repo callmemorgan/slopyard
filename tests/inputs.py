@@ -37,7 +37,8 @@ class Inputs(unittest.TestCase):
 
     def run_yard(self, *args, fail=False):
         result = subprocess.run([YARD, *args], capture_output=True, timeout=15,
-                                env={"PATH": "", "YARD_INPUT_CC": "/wrong"}, cwd=self.site)
+                                env={"PATH": "", "YARD_INPUT_CC": "/wrong", "YARD_INPUT_old": "ghost",
+                                     "YARD_INPUT_backup": "noise", "YARD_INPUTS": "untouched"}, cwd=self.site)
         self.assertEqual(result.returncode, int(fail), (args, result))
         if fail:
             self.assertEqual(result.stdout, b"")
@@ -54,6 +55,24 @@ class Inputs(unittest.TestCase):
         state = self.record("start", name, "job", self.base, "--fixed", "value", *self.flags)
         (self.runs / name / "work/value").write_text("after\n")
         return state
+
+    def test_only_declared_roles_reach_the_checker(self):
+        self.check.write_text(
+            '#!/bin/sh\nset -eu\n'
+            'test -z "${YARD_INPUT_old+x}"\ntest -z "${YARD_INPUT_backup+x}"\n'
+            'test "$YARD_INPUTS" = untouched\n'
+            'if test -n "${YARD_INPUT_rules+x}"; then\n'
+            '  "$YARD_INPUT_CC" "$YARD_INPUT_rules"\n'
+            'else\n  test -z "${YARD_INPUT_CC+x}"\nfi\n')
+        self.start()
+        checked = self.record("finish", "a", "ready")
+        self.assertEqual(checked["status"], "passed")
+        # An explicit replacement suite with no inputs must drop every
+        # role, including those a parent runner or shell has exported.
+        clear = self.record("recheck", "b", "a", "--check", self.check)
+        self.assertNotIn("inputs", clear)
+        self.assertEqual(clear["status"], "passed")
+        self.assertEqual(self.record("status", "a"), checked)
 
     def test_drift_before_during_and_after_check(self):
         start = self.start()

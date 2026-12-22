@@ -99,6 +99,14 @@ A check can read its own already-recorded `checking` state with
 `yard status`. A supervisor deadline records `interrupted` and blocks
 adoption. Programs and their subprocesses run on the host without a sandbox.
 
+If an installation moves mid-task, the helper refuses to run the old
+checker paths. With the worker stopped, you can still `checkpoint` or
+close an attempt as `partial`, `interrupted`, `report` or `infeasible`
+while the checkers are offline. Use `resume NEW PREVIOUS` after restoring
+matching programs and inputs at the configured locations. For a stranded
+`checking` attempt, use `abandon` and `recheck` on the frozen result.
+See [verification inputs](evidence.md) for deliberate compiler changes.
+
 ## Templates are explicit inputs
 
 For the actual configuration use a separate [personal profile](private.md#remember-the-selection-outside-the-project).

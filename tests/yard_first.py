@@ -74,6 +74,51 @@ class ProjectCase(unittest.TestCase):
 
 
 class LocalProject(ProjectCase):
+    def test_checkpoint_and_close_while_tools_are_offline(self):
+        self.create()
+        state = self.dev("start", "paused", "value")
+        work = self.runs / state["workspace"]
+        (work / "value").write_text("desired\n")
+        (work / "scratch").write_text("unfinished\n")
+        self.check.rename(self.tmp / "offline")
+        self.policy.rename(self.tmp / "gone")
+        self.dev("finish", "paused", fail=True)
+        self.dev("finish", "paused", "--expect", state["base"], fail=True)
+        checkpoint = self.dev("checkpoint", "paused", "--note", "recovery")
+        stopped = self.dev("finish", "paused", "interrupted")
+        self.assertEqual(stopped["checkpoint"], checkpoint["checkpoint"])
+        self.assertIsNone(stopped["candidate"])
+        self.assertFalse(self.witness.exists())
+        self.assertTrue(self.dev("inspect")["complete"])
+        (self.tmp / "offline").rename(self.check)
+        (self.tmp / "gone").rename(self.policy)
+        resumed = self.dev("resume", "replacement", "paused")
+        self.assertEqual((self.runs / resumed["workspace"] / "scratch").read_text(), "unfinished\n")
+        self.assertEqual(self.dev("finish", "replacement")["status"], "passed")
+        self.assertEqual(self.witness.read_text(), "desired\n")
+
+    def test_changed_checker_location_requires_rebinding_before_execution(self):
+        self.create()
+        state = self.dev("start", "assigned", "value")
+        (self.runs / state["workspace"] / "value").write_text("desired\n")
+        replacement = self.tmp / "new-check"
+        shutil.copy2(self.check, replacement)
+        config = self.site / "project.json"
+        profile = json.loads(config.read_text())
+        profile["checks"] = [str(replacement)]
+        config.write_text(json.dumps(profile))
+        proposal = self.dev("preview", "assigned")
+        self.dev("finish", "assigned", "--expect", proposal["candidate"], fail=True)
+        self.assertFalse(self.witness.exists())
+        self.assertEqual(self.dev("status", "assigned"), state)
+        self.dev("finish", "assigned", "partial")
+        self.check.unlink()
+        self.dev("resume", "new", "assigned")
+        checked = self.dev("finish", "new", "--expect", proposal["candidate"])
+        self.assertEqual(checked["checks"][0]["program"], str(replacement))
+        self.assertEqual(self.witness.read_text(), "desired\n")
+        self.assertEqual(self.dev("adopt", "new")["snapshot"], proposal["candidate"])
+
     def test_from_folder_to_restored_decision(self):
         seed = self.create()
         self.assertEqual(self.site.stat().st_mode & 0o777, 0o700)

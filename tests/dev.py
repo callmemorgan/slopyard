@@ -153,6 +153,28 @@ class Development(ProjectCase):
         self.dev("adopt", "fresh")
         self.assertEqual(self.dev("status", "test"), first)
 
+    def test_evidence_survives_a_missing_compiler_command(self):
+        self.dev("start", "build", "source")
+        attempt = self.dev("finish", "build")
+        env = {"PATH": "", "CC": "missing-c-compiler", "SLOPC": "missing-slopc"}
+        def missing(*args):
+            return subprocess.run([sys.executable, self.repo / "dev", *args],
+                                  cwd=self.repo.parent, capture_output=True, env=env, timeout=30)
+        observation = missing("evidence", "build")
+        self.assertEqual((observation.returncode, observation.stderr), (2, b""), observation)
+        report = json.loads(observation.stdout)
+        self.assertFalse(report["match"])
+        self.assertEqual(report["verdict"], "passed")
+        roles = {item["name"]: item for item in report["inputs"]}
+        self.assertEqual(roles["SLOP"]["status"], "match")
+        for name in ("CC", "SLOPC"):
+            self.assertEqual(roles[name]["status"], "unavailable")
+            self.assertIsNone(roles[name]["current"])
+            self.assertIsNotNone(roles[name]["recorded"])
+        self.assertEqual(missing("start", "bad", "source").returncode, 1)
+        self.assertFalse((self.runs / "bad").exists())
+        self.assertEqual(self.dev("status", "build"), attempt)
+
     def test_local_checks_ignore_external_deadline(self):
         from unittest.mock import patch
 

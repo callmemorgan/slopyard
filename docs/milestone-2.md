@@ -112,7 +112,7 @@ Each successful runner command returns one `attempt.v1` JSON object followed by 
 
 `job`, `attempt`, `base`, `allowed` and `fixed` describe the assignment. `from` identifies a previous attempt for a resume or recheck. `resumed_from` is the specific checkpoint used to create a replacement. `workspace` is relative to RUNS, or null for a recheck. A historical name can outlive the directory. `checkpoint` and `checkpoint_note` identify the last completed recovery point. `kind`, `note`, `outputs`, `deletions` and `candidate` describe the answer. Each entry in `checks` includes the program path, its pinned SHA-256 and its result. A null result means no evidence was recorded for that check.
 
-Supply an absolute executable path per required check. Use an executable script outside the worker tree to specify arguments or invoke a language tool. Yard pins the program bytes at assignment and runs a matching sealed copy with no arguments in a **new restore of the exact candidate for each check**. Standard streams go to `/dev/null`. The check inherits the runner's environment with `PWD` set to the restored directory. Avoid scripts that infer resources from their own executable path. Linux can expose that path as `/dev/fd/N`.
+Supply an absolute executable path per required check. Use an executable script outside the worker tree to specify arguments or invoke a language tool. Yard pins the program bytes at assignment and runs a matching sealed copy with no arguments in a **new restore of the exact candidate for each check**. Standard streams go to `/dev/null`. The check inherits the runner's environment with `PWD` set to the restored directory and `YARD_INPUT_*` populated exclusively from this plan. Avoid scripts that infer resources from their own executable path. Linux can expose that path as `/dev/fd/N`.
 
 An executable missing at assignment prevents a start. A changed, missing or unlaunchable checker at execution records `unavailable`. A signal or the execution deadline (30 seconds by default) records `interrupted`. A host that forbids executable memory files cannot run these checks. The program digest covers only the checker. Use [named verification inputs](evidence.md) to record additional files such as a compiler or policy. The same `--input` pairs apply to resume, replay, undo and recheck.
 
@@ -122,6 +122,8 @@ to the native supervisor. A direct caller can also set it to a decimal
 integer between 1 and 3600. An invalid limit makes the check unavailable.
 Slopyard's own driver ignores that environment variable. The host controls
 the time budget for each run independently of the saved program digests.
+The deadline includes child startup and execution. It starts after
+verifying inputs and preparing the sealed checker, once the child exists.
 
 The [Slop exercise](../tests/slop-attempts.sh) checks two edits to the overlap counter. Both pass Slop Focus. Only one reports two occurrences of `ana` in `banana`. Other languages use the same executable interface. Neither the compiler nor a successful check promotes a candidate into shared state.
 

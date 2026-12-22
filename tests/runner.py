@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -529,6 +530,49 @@ class Runner(unittest.TestCase):
         killed = self.action("finish", "ready", key="b")
         self.assertEqual(killed["status"], "unverified")
         self.assertEqual(killed["checks"][0]["result"], "interrupted")
+
+    def test_deadline_starts_before_the_checker_launch_completes(self):
+        # Delay the launch in a test-only supervisor. If the parent waits
+        # on the launch pipe before starting the clock it will report a
+        # late launch failure instead of interrupting the child.
+        source = r"""
+#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+#include <unistd.h>
+#include <errno.h>
+static int delayed(int fd, char *const argv[], char *const env[])
+{
+    (void)fd; (void)argv; (void)env;
+    sleep(3);
+    errno = ENOEXEC;
+    return -1;
+}
+#define fexecve delayed
+#include "check.c"
+int main(int argc, char **argv)
+{
+    if (argc != 4)
+        return 1;
+    yard_check_run(argv[1], argv[2], argv[3], 0, NULL);
+    return 0;
+}
+"""
+        helper = self.root / "launch"
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        flags = shlex.split(os.environ.get("YARD_TEST_CFLAGS", ""))
+        libs = shlex.split(os.environ.get("YARD_TEST_LDFLAGS", "-lcrypto"))
+        subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", *flags, "-Inative",
+                        "-x", "c", "-", *libs, "-o", helper], cwd=ROOT,
+                       input=source.encode(), check=True, timeout=60)
+        checker = executable(self.root / "check", "exit 0")
+        args = [self.source, checker, sha(checker.read_bytes())]
+        env = {"PATH": "", "YARD_CHECK_TIMEOUT_SECONDS": "1"}
+        self.assertEqual(self.cli(*args, yard=helper, env=env), b"interrupted\n")
+        bridge = ROOT / "yard-run"
+        self.assertEqual(self.cli("check", *args, yard=bridge, env=env), b"passed\n")
+        checker.write_text("#!/absent/interpreter\n")
+        args[-1] = sha(checker.read_bytes())
+        self.assertEqual(self.cli("check", *args, yard=bridge, env=env), b"unavailable\n")
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ has the recorded and current SHA-256 values, or null for absent values.
 | `match` | The configured location and identity agree. |
 | `relocated` | The identity matches at a different path. |
 | `changed` | The file bytes or a named input's executable bit changed. |
-| `unavailable` | The configured file cannot be used. |
+| `unavailable` | The configured file cannot be used, including a compiler command missing from the search path. |
 | `removed` | The current configuration no longer declares this role or checker. |
 | `unrecorded` | This local role or checker has no previous pin. |
 
@@ -62,7 +62,11 @@ an inventory.
 
 Each check receives the declared paths as `YARD_INPUT_CC` and
 `YARD_INPUT_rules` in this example. A trusted script can use them
-directly, avoiding a second lookup on the worker's search path.
+directly, avoiding a second lookup on the worker's search path. The
+runner reserves `YARD_INPUT_` and clears inherited variables with that
+prefix before setting the declared paths. A check with no declarations
+receives no such paths. Other environment variables remain visible.
+Keep secrets out of the runner's environment.
 
 ```sh
 #!/bin/sh

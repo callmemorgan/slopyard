@@ -87,7 +87,8 @@ check-private: all
 check-agents: check-runner check-transfers
 check-runner: all
 	$(PYTHON) tests/attempts.py
-	$(PYTHON) tests/runner.py
+	CC="$(CC)" YARD_TEST_CFLAGS="$(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS)" \
+	  YARD_TEST_LDFLAGS="$(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS)" $(PYTHON) tests/runner.py
 	$(PYTHON) tests/adoption.py
 	$(PYTHON) tests/live_queue.py
 	$(PYTHON) tests/preview.py

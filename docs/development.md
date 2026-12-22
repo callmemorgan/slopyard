@@ -106,6 +106,10 @@ the local installation. After an intentional compiler upgrade, read
 If verification stops partway through, `./dev retry NAME` or a matching
 `./dev finish` starts the entire suite again on the frozen candidate.
 Partial results remain visible until a retry. A terminal result stays fixed.
+If the installed checkers have moved, the helper refuses to run programs
+at the saved paths. For a working attempt, checkpoint and resume under
+a fresh name. For a stopped verification, abandon the unfinished run and
+recheck its frozen candidate under a fresh name.
 
 ## Recover a stale result
 

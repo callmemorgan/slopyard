@@ -274,7 +274,7 @@ def start(name, *paths):
     return record("start", name, "yard/" + base["id"], base["snapshot"], *flags, *input_flags())
 
 
-def inputs():
+def inputs(*, for_evidence=False):
     if PROJECT:
         return PROJECT.inputs
     # Resolve compiler commands before changing to the verifier tree.
@@ -282,6 +282,8 @@ def inputs():
         command = os.environ.get(variable) or str(default)
         path = command if "/" in command else shutil.which(command)
         if not path:
+            if for_evidence:
+                return None
             raise ValueError(f"cannot locate {variable}, set an absolute executable path")
         os.environ[variable] = os.path.abspath(path)
         return Path(os.environ[variable])
@@ -305,11 +307,11 @@ def evidence(name):
     task = record("status", name)
     helper = (ROOT / "yard").resolve().with_name("yard-run")
 
-    def compare(old, path, checker=False):
+    def compare(old, path, checker=False, *, unresolved=False):
         raw = subprocess.check_output([helper, "input", path]) if path is not None else b"-"
         pin = raw[1:65].decode() if re.fullmatch(rb"[fx][0-9a-f]{64}\n", raw) else None
         if path is None:
-            state = "removed"
+            state = "unavailable" if unresolved else "removed"
         elif not pin or (checker and not os.access(path, os.X_OK)):
             state = "unavailable"
         elif not old:
@@ -326,8 +328,8 @@ def evidence(name):
     checks = [compare(saved[i] if i < len(saved) else None, CHECKS[i] if i < len(CHECKS) else None, True)
               for i in range(max(len(saved), len(CHECKS)))]
     recorded = {item["name"]: item for item in task.get("inputs", [])}
-    local = inputs()
-    files = [{"name": key, **compare(recorded.get(key), local.get(key))}
+    local = inputs(for_evidence=True)
+    files = [{"name": key, **compare(recorded.get(key), local.get(key), unresolved=key in local)}
              for key in sorted(recorded.keys() | local.keys())]
     return {"type": "evidence.v1", "attempt": name, "candidate": task["candidate"],
             "verdict": task["status"], "match": all(x["status"] == "match" for x in checks + files),
@@ -945,8 +947,11 @@ def main(op, *args):
         task = record("status", args[0])
         if task["status"] == "checking":
             authorize_origin(task)
-        if task.get("inputs") and task["status"] in ("working", "checking"):
-            check_locations(task)
+        if task["status"] in ("working", "checking"):
+            if [c["program"] for c in task["checks"]] != [str(path) for path in CHECKS]:
+                raise SystemExit("dev: checker locations differ, resume a checkpoint or recheck frozen output")
+            if task.get("inputs") or PROJECT:
+                check_locations(task)
     if op == "finish" and len(args) == 1:
         return record("finish", args[0], "ready")
     if op == "history":
@@ -972,7 +977,10 @@ if __name__ == "__main__":
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
                                   "evidence", "private", "offer", "receive", "review", "restore", "verify-offer",
-                                  "preview")
+                                  "preview", "checkpoint")
+            if argv[2] == "finish" and len(argv) > 4 and argv[4] in (
+                    "partial", "report", "infeasible", "interrupted"):
+                offline = True
             PROJECT = yard_project.load(argv[1], needs_checks=not offline)
             argv = argv[2:]
             STORE = PROJECT.runner / "store"
