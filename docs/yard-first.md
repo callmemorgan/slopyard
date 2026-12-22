@@ -9,6 +9,8 @@ Use a [built Yard checkout](../README.md#build) on Linux with Python 3.10
 or later for the optional `dev` helper. With a [runtime archive](installation.md)
 use `yard-project` wherever this example uses `./dev`. For an existing Git project,
 use a [mirror profile](projects.md#first-assignment) instead.
+Run [`./dev doctor PARENT`](installation.md#check-a-new-host) to try the
+installation and storage filesystem with disposable data first.
 
 ## A complete local project
 

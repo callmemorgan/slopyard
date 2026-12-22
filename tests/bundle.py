@@ -16,7 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 YARD = ROOT / "yard"
 BINARIES = ("yard", "yard-io", "yard-recover", "yard-run")
-DRIVER = {"yard-project", "yard_git.py", "yard_project.py", "yard_private.py", "yard_offer.py"}
+DRIVER = {"yard-project", "yard_git.py", "yard_project.py", "yard_private.py", "yard_offer.py", "yard_doctor.py"}
 
 
 def sha(path):
@@ -82,6 +82,7 @@ def smoke(temp, binary, report):
         return run("--project", site, *args)
 
     run("seed", fail=True)
+    assert run("doctor", temp, "--expect", report["runner"])["ready"]
     run("create", site, "--source", app, "--check", check)
     initial = local("current")
     job = local("start", "answer", "value")

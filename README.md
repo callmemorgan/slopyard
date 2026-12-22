@@ -39,10 +39,13 @@ Use Linux with GNU Make, a C11 compiler, pkg-config, OpenSSL development files (
 ```sh
 make toolchain
 make
+./dev doctor "${TMPDIR:-/tmp}"
 make check
 ```
 
 `make toolchain` fetches the [pinned Slop revision](slop.version) ([Milestone 33](https://github.com/callmemorgan/sloplang/commit/35763aea33e45696ccee6204517b15a90b331624)), builds it in `.toolchain/sloplang` and runs its native checks. Yard loads the standard library from that installation with `--std-root`. The [compiler source snapshot](slop.snapshot) lets a [recovered runner](docs/recovery.md#recover-the-compiler-used-by-yard) rebuild offline.
+
+Use [`./dev doctor PARENT`](docs/installation.md#check-a-new-host) on the intended filesystem to try a complete assignment and recovery with disposable data.
 
 If an earlier checkout already occupies that directory, keep it and export `SLOP_DIR="$PWD/.toolchain/slop-$(cat slop.version)"` before the commands above. For an existing build of the pinned revision, set `SLOP_DIR` to its absolute path and skip the download. The tests prefer the system Python where available. Set `PYTHON=/path/to/python3` to choose a different interpreter.
 

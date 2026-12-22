@@ -40,10 +40,38 @@ Keep the files in `bin/` together. Do not replace individual helpers.
 export PATH="$PWD/bin:$PATH"
 yard --help
 yard-project --help
+yard-project doctor "${TMPDIR:-/tmp}"
 ```
 
 The native tools work without Python. `yard-project` uses Python 3.10
 or later. Optional features use external age, OpenSSH or Git programs.
+
+## Check a new host
+
+Run `yard-project doctor PARENT` on the actual filesystem you plan to
+use, or `./dev doctor PARENT` in a built checkout. Choose an existing
+writable directory outside any runner, store or vault. The command makes
+a private temporary directory there. It runs a small built-in trial
+with synthetic data and removes the directory on normal exit.
+
+The trial checks the native executables, saves a parent-relative link,
+creates a worker, checkpoints, previews and checks a change, adopts it,
+then backs up and restores the entire trial runner. It compares the
+recovered history and reads the adopted files with the standalone C
+reader. No project profile, source folder, user checker, network service
+or optional tool is needed.
+
+Exit 0 with `"ready":true` means these stages passed. Exit 2 identifies
+the failing stage, reason and a hint. The `optional` fields only report
+programs found on the current search path. This trial cannot test every
+filesystem limit, future durability, an existing backup or a project's
+toolchain. Use `inspect` and a restore drill on the actual data too.
+
+The packaged command compares the four native executable digests with
+`runtime.json` before running them. Add `--expect RUNNER_ID` to require
+an independently recorded `runner` value from a trusted release receipt.
+This ID covers just the native executables. Authenticate the entire kit,
+including this Python driver, before using it.
 
 ## Try a project
 

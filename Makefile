@@ -139,6 +139,7 @@ check-git: all
 	bash tests/git-boundary.sh
 
 check-local: all
+	$(PYTHON) tests/doctor.py
 	$(PYTHON) tests/yard_first.py
 	$(PYTHON) tests/signatures.py
 

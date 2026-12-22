@@ -15,7 +15,7 @@ import tempfile
 
 
 TOOLS = ("yard", "yard-io", "yard-recover", "yard-run")
-DRIVER = ("dev", "yard_project.py", "yard_git.py", "yard_private.py", "yard_offer.py")
+DRIVER = ("dev", "yard_project.py", "yard_git.py", "yard_private.py", "yard_offer.py", "yard_doctor.py")
 
 
 def digest(path):

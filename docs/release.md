@@ -46,6 +46,11 @@ The absolute output path and package ID appear only in the command
 receipt. Record that receipt separately. An archive or ID does not
 authenticate the publisher.
 
+Once the runtime is trusted, [check the destination host](installation.md#check-a-new-host)
+with `yard-project doctor PARENT --expect RUNNER_ID`. The `runner` field
+identifies the four native tools. The `package` field covers the complete
+four-file release directory, including both archives.
+
 ## Verify independently
 
 From a trusted built checkout, pass the full package ID obtained from
