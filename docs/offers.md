@@ -33,7 +33,10 @@ new directory for review.
 ```
 
 The review lists exact path bytes in hex, with before and after entries
-from [yard diff](format.md). Inspect the actual files in `DEST`. The
+from [yard diff](format.md). Inspect the actual files in `DEST`.
+For a large project, [extract the changed entries](extraction.md#inspect-changes-after-a-worker-finishes)
+on each side with `review inbox --changed-before OLD` and
+`review inbox --changed-after NEW`. The
 candidate ID identifies the **whole proposed local tree**, including
 the receiver's unchanged files. Edits to the review copy never change
 that candidate. The following commands are separate decisions.

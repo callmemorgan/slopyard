@@ -153,6 +153,11 @@ check-dev: all check-local
 	$(PYTHON) tests/github.py
 	$(PYTHON) tests/projects.py
 
+# Execute the trusted guides with temporary projects and disposable keys.
+.PHONY: check-guides
+check-guides: all
+	$(PYTHON) tests/guides.py
+
 # Only preparation needs project history. Exercise the original single-file
 # reader against new saves with no Git, Slop or other tools on PATH.
 check-v1: all

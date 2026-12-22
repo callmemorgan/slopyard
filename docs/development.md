@@ -70,6 +70,11 @@ checkout's [snapshot checks](../tests/check-snapshots) and
 [loss drill](../tests/inspect_loss.py), [backup tests](../tests/backup.py),
 [incremental transfer tests](../tests/incremental.py)
 and [interruption tests](../tests/backup_crash.py) outside those deadlines.
+Use `make check-guides` on reviewed source to run the documented shell
+examples, including the private history and signed exchange trials.
+It requires `age`, `age-keygen` and `ssh-keygen`. Each example gets a
+private temporary home and synthetic data. The guides are executable
+code. Run this target only on source you trust.
 Set `SLOP_DIR` consistently if the toolchain lives elsewhere. The checks
 trust the candidate's Makefile and tests, the host and the external compiler.
 They are unsuitable for untrusted submissions.

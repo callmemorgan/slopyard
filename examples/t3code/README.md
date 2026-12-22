@@ -12,7 +12,8 @@ Use Linux, a built Yard checkout, Git, Python 3.10+, Node 26.14.0 and
 pnpm 12.26.0 on `PATH`. Use the installed pnpm executable. A placeholder
 shell script from an incomplete pnpm installation may run interactively
 and still fail direct process launch. The commands below read a local
-clone of `pingdotgg/t3code`. They never change that checkout.
+clone of `pingdotgg/t3code`. They never change that checkout. Set
+`T3_CLONE` to a local copy containing the pinned commit.
 
 ```sh
 set -eu
@@ -20,8 +21,27 @@ umask 077
 site=$(mktemp -d)
 mkdir "$site/runner" "$site/packages" "$site/logs"
 cp examples/t3code/check examples/t3code/project.json "$site/"
+./dev doctor "$site"
+python3 - "$site/project.json" <<'PY'
+import json, shutil, subprocess, sys
+from pathlib import Path
+
+profile = Path(sys.argv[1])
+settings = json.loads(profile.read_text())
+tools = {}
+for name, version in [("node", "v26.14.0"), ("pnpm", "12.26.0"), ("git", None)]:
+    path = shutil.which(name)
+    if not path:
+        raise SystemExit(f"Missing {name} on PATH")
+    actual = subprocess.check_output([path, "--version"], text=True).strip()
+    if version and actual != version:
+        raise SystemExit(f"Expected {name} {version}, got {actual}")
+    tools[name.upper()] = str(Path(path).resolve(strict=True))
+settings["inputs"] = tools
+profile.write_text(json.dumps(settings, indent=2) + "\n")
+PY
 pin=43ef78bf4e62bd30402a93f3601c0bafd7a3892a
-git clone --no-hardlinks --no-checkout "$HOME/github/t3code" "$site/mirror"
+git clone --no-hardlinks --no-checkout "${T3_CLONE:?set T3_CLONE to your local checkout}" "$site/mirror"
 git -C "$site/mirror" switch -c yard-input "$pin"
 # Do not use the local source checkout as a publication target.
 git -C "$site/mirror" remote remove origin
@@ -30,6 +50,13 @@ export T3_CHECK_LOGS="$site/logs"
 project_dev() { ./dev --project "$site/project.json" "$@"; }
 project_dev seed
 ```
+
+The preflight runs the trusted tools directly, the same way the
+Python checker launches pnpm. If direct invocation reports an
+`Exec format error`, put the installed native pnpm binary on `PATH`
+and rerun the trial. Keep `PATH` stable. The [input pins](../../docs/evidence.md)
+record files at those locations. They do not constrain subsequent
+lookups by a script or its child processes.
 
 The profile names four reviewed, tracked `.env.example` files by path and
 digest. They are plaintext source. The seed at this commit includes 40,926
@@ -60,8 +87,20 @@ checkpoints.
 project_dev start guide docs/operations/00_development.md
 # Edit the guide under "$site/runner/runs/guide/work/".
 project_dev checkpoint guide
-project_dev finish guide
+project_dev preview guide > "$site/proposed"
+cat "$site/proposed"
+```
+
+Review the selected path and its contents before allowing the check
+to run. Pass the proposed snapshot ID to guard the submission.
+
+```sh
+id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' < "$site/proposed")
+project_dev finish guide --expect "$id"
 project_dev status guide
+project_dev evidence guide
+project_dev review guide --changed-before "$site/before"
+project_dev review guide --changed-after "$site/after"
 ```
 
 The checker gets the immutable base and candidate from the locked

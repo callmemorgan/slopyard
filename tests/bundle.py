@@ -13,6 +13,8 @@ import sys
 import tarfile
 import tempfile
 
+from guides import commands, exercise
+
 ROOT = Path(__file__).resolve().parents[1]
 YARD = ROOT / "yard"
 BINARIES = ("yard", "yard-io", "yard-recover", "yard-run")
@@ -133,6 +135,10 @@ def check(products, expected, rebuild):
                            env={"PATH": ""}, check=True, stdout=subprocess.DEVNULL)
         print("The two source trees reproduce the selected Yard and Slop snapshots.", flush=True)
         smoke(base, runtime, before)
+        guide = runtime / "README.md"
+        install = commands(guide, start="Pick an archive", stop="Check a new host")
+        exercise([install[-1], *commands(guide, start="Try a project", stop="Build from the source kit")],
+                 cwd=runtime)
         print("The relocated project driver completed an assignment without Git.", flush=True)
         # Recompile the standalone reader, independent of Slop and Yard.
         compiler = shlex.split(os.environ.get("CC", "cc"))
