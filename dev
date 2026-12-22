@@ -14,6 +14,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+PACKAGED = Path(__file__).name == "yard-project"
+COMMAND = "yard-project" if PACKAGED else "./dev"
+if PACKAGED:
+    sys.dont_write_bytecode = True
 STORE = ROOT / ".yard"
 RUNS = ROOT / ".yard-runs"
 RESTORED = None
@@ -59,11 +63,26 @@ USAGE = """./dev create DIRECTORY --source FOLDER --check PROGRAM [--input NAME=
 ./dev verify-mirror [DECISION]
 ./dev compiler save SOURCE                # clean tree matching adopted slop.snapshot
 ./dev compiler restore DEST
+./dev release DEST --trust SNAPSHOT        # build the selected source and pinned compiler
 ./dev github import NAME (--pr NUMBER | --branch NAME)
 ./dev github diff NAME
 ./dev github check NEW IMPORT --trust CANDIDATE
 ./dev github sync [--commit SHA]
 ./dev github publish [--branch NAME] [--message SUBJECT] [--decision ID] [--push]"""
+
+if PACKAGED:
+    USAGE = """yard-project create DIR --source FOLDER --check PROGRAM [--input NAME=PATH]...
+yard-project --project DIR_OR_PROFILE OPERATION ...
+
+Project commands
+    current, history, restore DEST [--decision ID]
+    start NAME PATH..., checkpoint NAME, finish NAME, status NAME, clean NAME
+    review NAME [--restore DEST], evidence NAME, adopt NAME
+    resume, retry, abandon, recheck, replay, undo
+    offer, sign, receive, verify-offer, check
+    inspect, backup, private, seed, github, patch, verify-mirror
+
+See README.md in the runtime package for a complete local example."""
 
 
 def yard(op, *args):
@@ -685,7 +704,7 @@ def publish_github(options):
 
 
 def github(args):
-    parser = argparse.ArgumentParser(prog="./dev github", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog=COMMAND + " github", allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
     incoming = actions.add_parser("import", help="fetch a proposal without executing it", allow_abbrev=False)
     incoming.add_argument("name")
@@ -727,7 +746,17 @@ def main(op, *args):
     if op == "create" and not PROJECT and not RESTORED:
         import yard_project as projects
 
-        return projects.create(args, yard)
+        return projects.create(args, yard, COMMAND)
+    if op == "release" and not PROJECT and len(args) == 3 and args[1] == "--trust":
+        import yard_bundle
+
+        snapshot = record("current")["snapshot"]
+        if snapshot != args[2]:
+            raise SystemExit("dev: --trust must name the exact adopted source to build")
+        pin = adopted_pin(snapshot)
+        if pin is None:
+            raise SystemExit("dev: the selected source has no compiler pin")
+        return yard_bundle.package(yard, STORE, snapshot, pin["snapshot"], handoff_path(args[0]))
     if PROJECT:
         if not PROJECT.git and op in ("github", "patch", "verify-mirror"):
             raise SystemExit("dev: this project has no Git mirror")
@@ -848,6 +877,8 @@ if __name__ == "__main__":
     if not argv or argv[0] in ("help", "--help"):
         print(USAGE)
         sys.exit()
+    if PACKAGED and argv[0] not in ("create", "--project"):
+        raise SystemExit(USAGE)
     try:
         if argv[0] == "--project":
             import yard_project
@@ -881,8 +912,8 @@ if __name__ == "__main__":
         elif argv[0] in (*GIT_OPS, "adopt"):
             import yard_git as transport
         reply = main(*argv)
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"dev: {error}") from error
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"{COMMAND.removeprefix('./')}: {error}") from error
     if reply is not None:
         print(json.dumps(reply, ensure_ascii=True, separators=(",", ":")))
         checking = argv[0] in ("finish", "retry", "recheck", "replay", "undo", "check")

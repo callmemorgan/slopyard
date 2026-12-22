@@ -26,6 +26,11 @@ A save takes a directory and returns one immutable snapshot ID. Identical trees 
 
 ## Build
 
+If you already have a trusted Yard release, see the
+[runtime and offline installation guide](docs/installation.md).
+An adopted project can [package both archives](docs/release.md)
+from a restored runner without Git.
+
 Use Linux with GNU Make, a C11 compiler, pkg-config, OpenSSL development files (libcrypto), standard command-line tools and Git for the initial download. The writer needs `openat2`, procfs and a filesystem supporting `O_TMPFILE` and hard links. Tests use Python 3.10 or later.
 
 ```sh

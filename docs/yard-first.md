@@ -6,7 +6,8 @@ choose and restore results after the original directory goes away.
 No Git checkout, network service or user account is needed.
 
 Use a [built Yard checkout](../README.md#build) on Linux with Python 3.10
-or later for the optional `dev` helper. For an existing Git project,
+or later for the optional `dev` helper. With a [runtime archive](installation.md)
+use `yard-project` wherever this example uses `./dev`. For an existing Git project,
 use a [mirror profile](projects.md#first-assignment) instead.
 
 ## A complete local project

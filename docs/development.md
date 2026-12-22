@@ -115,6 +115,10 @@ See [composition rules and limitations](composition.md).
 
 ## Publish separately
 
+To prepare runtime and offline source archives from an adopted Yard
+decision, see [building a release](release.md). This works from a
+recovered runner and does not update Git or upload artifacts.
+
 Use the [GitHub adapter](github.md) for a full-tree round trip through
 `origin`. Run `./dev github publish` to preview the current decision.
 Add `--push` to send it. For a contribution from GitHub, start with

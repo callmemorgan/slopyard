@@ -115,6 +115,13 @@ jobs:
           ./dev backup "$RUNNER_TEMP/vault" --expect "$generation"
           ./yard restore-runner "$RUNNER_TEMP/vault" "$generation" "$RUNNER_TEMP/replacement"
           ./dev --runner "$RUNNER_TEMP/replacement" inspect --expect "$generation" | cmp - "$RUNNER_TEMP/ready.json"
+      - name: Build a local release from the recovered runner and check both archives
+        shell: bash
+        run: |
+          trusted=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshot"])' < "$RUNNER_TEMP/ready.json")
+          ./dev --runner "$RUNNER_TEMP/replacement" release "$RUNNER_TEMP/kit" --trust "$trusted" > "$RUNNER_TEMP/receipt.json"
+          package=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["package"])' < "$RUNNER_TEMP/receipt.json")
+          python3 tests/bundle.py "$RUNNER_TEMP/kit" --expect "$package" --rebuild
       - name: Restore and rebuild both projects, then check the known compiler tree
         shell: bash
         run: |

@@ -29,7 +29,7 @@ class ProjectCase(unittest.TestCase):
             tool = slop / filename
             tool.write_text(f"#!/bin/sh\n# {filename}\nexit 0\n")
             tool.chmod(0o755)
-        for name in ("dev", "yard_project.py", "yard_git.py", "yard_private.py",
+        for name in ("dev", "yard_bundle.py", "yard_project.py", "yard_git.py", "yard_private.py",
                      "yard", "yard-io", "yard-recover", "yard-run"):
             shutil.copy2(PROJECT / name, self.repo / name)
         self.runs = self.repo / ".yard-runs"
@@ -77,6 +77,16 @@ class ProjectCase(unittest.TestCase):
 
 
 class Development(ProjectCase):
+    def test_release_rejects_stale_trust_or_missing_compiler_before_build(self):
+        dest = self.repo.parent / "kit"
+        self.dev("release", dest, fail=True)
+        bad = self.dev("release", dest, "--trust", "0" * 64, fail=True)
+        self.assertIn(b"exact adopted source", bad.stderr)
+        no_pin = self.dev("release", dest, "--trust", self.seed["snapshot"], fail=True)
+        self.assertIn(b"no compiler pin", no_pin.stderr)
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.dev("current"), self.seed)
+
     def test_offer_review_and_adoption_without_git(self):
         # Two independent installations start with a common file but
         # different local state. No adapter or network operation is needed.

@@ -123,9 +123,9 @@ def load(filename, *, needs_checks):
     return Project(root, git, runner, checks, inputs, pins, seconds, policy)
 
 
-def create(args, yard):
+def create(args, yard, command="./dev"):
     """Prepare a local project beside the destination, then publish its profile last."""
-    parser = argparse.ArgumentParser(prog="./dev create", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog=command + " create", allow_abbrev=False)
     parser.add_argument("directory", help="new private directory for this project")
     parser.add_argument("--source", required=True, help="plain folder to save as the initial input")
     parser.add_argument("--check", required=True, action="append", metavar="PROGRAM",

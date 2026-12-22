@@ -182,6 +182,7 @@ class LocalProject(ProjectCase):
         seed = self.create()
         self.cli("create", self.site, *self.flags, fail=True)
         for args in (("patch",), ("verify-mirror",), ("github", "publish"),
+                     ("release", "forbidden", "--trust", seed["snapshot"]),
                      ("restore", self.source / "nested"), ("restore", self.site / "runner/artifacts"),
                      ("backup", self.source / "backup"), ("backup", self.site / "runner/backups")):
             self.dev(*args, fail=True)
