@@ -121,6 +121,7 @@ fn related(child parent:State)->Bool = {
   let p=child.plan
   let base=parent.plan
   if !same_paths(p.allowed,base.allowed) { return false }
+  if p.goal!=(if p.derived=="undo" then "" else base.goal) { return false }
   if p.derived=="" {
     if p.job!=base.job || p.base!=base.base || p.fixed!=base.fixed { return false }
     if p.origin=="" {

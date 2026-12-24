@@ -25,7 +25,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard extract STORE ID DEST (--entry PATH | --tree DIR)...\n")
   buf_append(dst,"yard capture STORE ROOT ALIAS OPERATION [KEY=VALUE ...]\n")
   buf_append(dst,"yard resolve STORE ALIAS OPERATION [PRIOR_ID] < receipt.json\n")
-  buf_append(dst,"yard start STORE RUNS ATTEMPT JOB BASE [--allow PATH | --fixed PATH]... [--check PROGRAM]... [--input NAME=/FILE]...\n")
+  buf_append(dst,"yard start STORE RUNS ATTEMPT JOB BASE [--goal TEXT] [--allow PATH | --fixed PATH]... [--check PROGRAM]... [--input NAME=/FILE]...\n")
   buf_append(dst,"yard checkpoint STORE RUNS ATTEMPT [--note TEXT]\n")
   buf_append(dst,"yard resume STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM]... [--input NAME=/FILE]...\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT < answer.json\n")

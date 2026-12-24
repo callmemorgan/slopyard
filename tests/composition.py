@@ -1,5 +1,6 @@
 """Moving a checked answer to another snapshot always requires new evidence."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -88,6 +89,39 @@ class Composition(unittest.TestCase):
         self.assertEqual(self.call("current"), selected)
         self.call("adopt", "inverse", selected["id"])
         self.assertEqual(self.call("status", "m"), metrics)
+
+    def test_goal_follows_the_task_and_never_its_reversal(self):
+        goal = 'Retry "often"\n\tbut stay inside the budget \u00e9'
+        flags = ("--fixed", "attempts", "--check", self.check)
+        plain = self.call("start", "plain", "job", self.base, *flags)
+        self.assertNotIn("goal", plain)
+        first = self.call("start", "first", "job", self.base, "--goal", goal, *flags)
+        self.assertEqual(first["goal"], goal)
+        for bad in (["--goal", ""], ["--goal", "x" * 4097], ["--goal", b"\xff"],
+                    ["--goal", "one", "--goal", "two"], ["--goal"]):
+            self.call("start", "bad", "job", self.base, *flags, *bad, fail=True)
+            self.assertFalse((self.runs / "bad").exists())
+        (self.runs / "first/work/attempts").write_text("3\n")
+        self.call("checkpoint", "first", "--note", "still need to run it")
+        self.call("finish", "first", "interrupted")
+        self.assertEqual(self.call("resume", "second", "first")["goal"], goal)
+        done = self.call("finish", "second", "ready", "--note", "three tries")
+        self.assertEqual((done["goal"], done["note"]), (goal, "three tries"))
+        self.assertEqual(self.call("recheck", "again", "second")["goal"], goal)
+        self.assertEqual(self.call("replay", "moved", "second", "job", self.base)["goal"], goal)
+        self.assertNotIn("goal", self.call("undo", "back", "second", "job", done["candidate"]))
+        report = self.call("inspect")
+        self.assertNotIn("budget", json.dumps(report))
+        # A descendant cannot be given a different purpose afterwards.
+        path = self.runs / "again" / "state"
+        original = path.read_bytes()
+        payload = original[65:].replace(b"inside the budget", b"outside of budget")
+        path.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
+        self.assertEqual(self.call("status", "again")["status"], "passed")
+        self.assertIn(b"again", self.call("inspect", fail=True))
+        path.write_bytes(original)
+        copied = self.call("backup", self.root / "vault", "--incremental")
+        self.assertEqual(copied["generation"], report["generation"])
 
     def test_conflicts_and_failed_inputs_do_not_issue_results(self):
         one = self.submit("one", {"timeout": "1300"})

@@ -116,7 +116,7 @@ pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records
     }
   }
   let manifest=assemble(before,buf_bytes(updates),removed)?
-  let plan=Plan(key,job,base,"","","combine",false,allowed,word_map(),strings(),inputs(),group)
+  let plan=Plan(key,job,base,"","","combine",false,allowed,word_map(),strings(),inputs(),group,"")
   let answer=Answer("ready","",outputs,deletions)
   let state=State(plan,"","",answer,"unverified",digest(manifest)?,strings())
   fits(state)?

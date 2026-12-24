@@ -54,7 +54,7 @@ All commands below take `STORE RUNS ATTEMPT` immediately after the verb. Use the
 
 | Verb | Remaining arguments | What it does |
 | --- | --- | --- |
-| `start` | `JOB BASE [--allow PATH]... [--check PROGRAM]... [--input NAME=/FILE]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. |
+| `start` | `JOB BASE [--goal TEXT] [--allow PATH]... [--check PROGRAM]... [--input NAME=/FILE]...` | Restore the verified base into a new attempt. Substitute repeated `--fixed PATH` for the entire selectable grant to predetermine the outputs. A goal records the assignment in the runner's words. |
 | `checkpoint` | `[--note TEXT]` | Capture the whole quiet workspace in the recovery store and remember the last completed checkpoint. |
 | `preview` | `[--output PATH or --delete PATH]...` | Read the [proposed snapshot](preview.md) without storing outputs or running checks. Insert `--expect SNAPSHOT` after `finish ... ready` to guard submission. |
 | `resume` | `FROM_ATTEMPT [--rebind PROGRAM]...` | Give a **new** attempt the previous attempt's last checkpoint, original base, job, grant and checker pins. Refuse a missing checkpoint. |
@@ -110,7 +110,7 @@ Each successful runner command returns one `attempt.v1` JSON object followed by 
 | `unverified` | Yes | There were no checks, or a check was unavailable or interrupted and none failed. |
 | `partial`, `report`, `infeasible`, `interrupted` | Yes | The named outcome produced no candidate. |
 
-`job`, `attempt`, `base`, `allowed` and `fixed` describe the assignment. `from` identifies a previous attempt for a resume or recheck. `resumed_from` is the specific checkpoint used to create a replacement. `workspace` is relative to RUNS, or null for a recheck. A historical name can outlive the directory. `checkpoint` and `checkpoint_note` identify the last completed recovery point. `kind`, `note`, `outputs`, `deletions` and `candidate` describe the answer. Each entry in `checks` includes the program path, its pinned SHA-256 and its result. A null result means no evidence was recorded for that check.
+`job`, `attempt`, `base`, `allowed` and `fixed` describe the assignment. `goal` appears when the runner supplied one, up to 4096 UTF-8 bytes. A resume, recheck or replay keeps it. An undo drops it. The goal grants nothing and stays out of offers, queue reports and inspection output. `from` identifies a previous attempt for a resume or recheck. `resumed_from` is the specific checkpoint used to create a replacement. `workspace` is relative to RUNS, or null for a recheck. A historical name can outlive the directory. `checkpoint` and `checkpoint_note` identify the last completed recovery point. `kind`, `note`, `outputs`, `deletions` and `candidate` describe the answer. Each entry in `checks` includes the program path, its pinned SHA-256 and its result. A null result means no evidence was recorded for that check.
 
 Supply an absolute executable path per required check. Use an executable script outside the worker tree to specify arguments or invoke a language tool. Yard pins the program bytes at assignment and runs a matching sealed copy with no arguments in a **new restore of the exact candidate for each check**. Standard streams go to `/dev/null`. The check inherits the runner's environment with `PWD` set to the restored directory and `YARD_INPUT_*` populated exclusively from this plan. Avoid scripts that infer resources from their own executable path. Linux can expose that path as `/dev/fd/N`.
 

@@ -18,7 +18,7 @@ A seeded runner returns one `queue.v1` object with the observed
 ordered by raw name. Each row names the job and contains the status,
 base, candidate and record digest in `evidence`. `checkpointed` reports
 whether an attempt has a recovery point. The output omits checker
-paths, worker notes, file contents and checkpoint IDs. Treat it as local
+paths, goals, worker notes, file contents and checkpoint IDs. Treat it as local
 operational data. Even a job name or changed path can be sensitive.
 
 The project helper also gives each row a `basis`. `selected` names the

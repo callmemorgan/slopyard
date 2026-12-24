@@ -9,7 +9,7 @@ use files.{restore}
 use workspace.{save_tree,inherited}
 use projection.{project,transfer}
 use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,members,
-             outcome,same_answer,same_plan,add_path,fits,serialized}
+             outcome,same_answer,same_plan,add_path,valid_goal,fits,serialized}
 use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
@@ -158,6 +158,7 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
   let pins=strings()
   let files=inputs()
   let mut fixed=false
+  let mut goal=""
   let mut i=6
   while i<argc() decreases argc()-i {
     let flag=arg(i)
@@ -170,11 +171,14 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
       if map_len(allowed)>0 && fixed!=(flag=="--fixed") { return Err("cannot mix fixed and selectable outputs") }
       fixed=flag=="--fixed"
       add_path(allowed,value)?
-    } else { return Err("expected --check, --input, --allow or --fixed") }
+    } else if flag=="--goal" {
+      if goal!="" || !valid_goal(value) { return Err("expected one goal of up to 4096 UTF-8 bytes") }
+      goal=value
+    } else { return Err("expected --goal, --check, --input, --allow or --fixed") }
     i=i+2
   }
   if map_len(files.names)>0 && map_len(checks)==0 { return Err("inputs require checks") }
-  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files,members()))
+  Ok(Plan(key,job,base,"","","",fixed,allowed,checks,pins,files,members(),goal))
 }
 
 // Only immutable snapshots and the selected parent observation are
@@ -196,7 +200,7 @@ fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
   verify(store,p.base)?
   verify(local(join_bytes(runs,"/.checkpoints")),source.checkpoint)?
   let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members(),p.goal)
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -341,12 +345,13 @@ fn recheck(store:Store,key:Bytes,parent:Parent)->Result[State,Bytes] = {
   verify(store,prior.candidate)?
   let p=prior.plan
   let next=Plan(key,p.job,p.base,p.key,"","",p.fixed,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members(),p.goal)
   Ok(State(next,"","",prior.answer,"checking",prior.candidate,strings()))
 }
 
 // Build a new attempt entirely from stored bytes. Reuse the source's
-// checker pins and grant, but carry over none of its verdicts.
+// checker pins and grant, but carry over none of its verdicts. An undo
+// does the opposite of what the original worker was asked to do.
 fn derive(store:Store,key op:Bytes,parent:Parent)->Result[State,Bytes] = {
   let job=arg(5)
   let base=arg(6)
@@ -358,7 +363,8 @@ fn derive(store:Store,key op:Bytes,parent:Parent)->Result[State,Bytes] = {
   let replacement=if op=="undo" then p.base else prior.candidate
   let change=transfer(store,original,replacement,base,names)?
   let next=Plan(key,job,base,p.key,"",op,false,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members())
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members(),
+                if op=="undo" then "" else p.goal)
   let a=Answer("ready","",change.outputs,change.deletions)
   selected(next,a)?
   Ok(State(next,"","",a,"checking",change.id,strings()))
@@ -382,7 +388,7 @@ fn propose(store:Store,key:Bytes)->Result[State,Bytes] = {
   }
   if map_len(allowed)==0 { return Err("proposal requires --allow PATH") }
   let message=note(i)?
-  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs(),members())
+  let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs(),members(),"")
   let names=paths(allowed)
   let change=transfer(store,before,after,base,names)?
   let a=Answer("ready",message,change.outputs,change.deletions)
@@ -438,7 +444,7 @@ fn issue(loc:Location,op key record:Bytes)->Result[State,Bytes] = {
   // Keep the exact recorded origin. The parent may have checkpointed
   // again since this interrupted preparation.
   let plan=if op=="start" then p
-           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs,members())
+           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs,members(),p.goal)
   if !same_plan(prior.plan,plan) { return Err("different request for existing attempt") }
   materialize(loc,prior,true)
 }

@@ -48,6 +48,7 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 ./dev private PROFILE restore VERSION DEST [--with-current]
 ./dev start NAME PATH...                  # fixed outputs
 ./dev start NAME --allow PATH [--allow PATH ...]
+./dev start NAME --goal TEXT PATH...      # what the worker was asked to do
 ./dev checkpoint NAME [--note TEXT]
 ./dev preview NAME [--output PATH | --delete PATH]...
 ./dev finish NAME [ready [--expect SNAPSHOT] --output PATH ... | partial | interrupted | report | infeasible]
@@ -85,7 +86,7 @@ yard-project --project DIR_OR_PROFILE OPERATION ...
 Project commands
     current, history, queue [--overlaps], restore DEST [--decision ID]
     extract DEST [--decision ID] (--entry PATH | --tree DIR)...
-    start NAME PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
+    start NAME [--goal TEXT] PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
     combine NAME MEMBER MEMBER ..., evidence NAME, adopt NAME
     review NAME [--restore DEST | --changed-before DEST | --changed-after DEST]
     resume, retry, abandon, recheck, replay, undo
@@ -259,6 +260,9 @@ def mirror(op, target=None, *, anchor=None):
 
 
 def start(name, *paths):
+    goal = []
+    if paths and paths[0] == "--goal":
+        goal, paths = list(paths[:2]), paths[2:]
     if not paths:
         raise SystemExit(USAGE)
     if paths[0] == "--allow":
@@ -277,7 +281,7 @@ def start(name, *paths):
     base = record("current")
     for program in CHECKS:
         flags.extend(["--check", program])
-    return record("start", name, "yard/" + base["id"], base["snapshot"], *flags, *input_flags())
+    return record("start", name, "yard/" + base["id"], base["snapshot"], *goal, *flags, *input_flags())
 
 
 def inputs(*, for_evidence=False):

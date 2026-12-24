@@ -184,7 +184,9 @@ class Development(ProjectCase):
 
     def test_next_task_precedes_publication(self):
         self.assertEqual(self.dev("verify-mirror"), self.seed)
-        self.dev("start", "a", "source")
+        goal = "Update the source, not the notes"
+        self.assertEqual(self.dev("start", "a", "--goal", goal, "source")["goal"], goal)
+        self.dev("start", "none", "--goal", goal, fail=True)
         work = self.runs / "a/work"
         self.assertFalse((work / "private").exists())
         (work / "source").write_text("new\n")

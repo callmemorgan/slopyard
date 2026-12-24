@@ -22,7 +22,7 @@ pub fn add_member(group:Members,name id:Bytes)->Result[Unit,Bytes] = {
 }
 
 pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,derived:Bytes,fixed:Bool,
-                 allowed:WordMap,checks:WordMap,pins:Strings,inputs:Inputs,group:Members}
+                 allowed:WordMap,checks:WordMap,pins:Strings,inputs:Inputs,group:Members,goal:Bytes}
 pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap}
 pub type State = {plan:Plan,checkpoint:Bytes,recovery_note:Bytes,answer:Answer,status:Bytes,
                   candidate:Bytes,results:Strings}
@@ -32,6 +32,11 @@ pub fn working(plan:Plan,checkpoint note:Bytes)->State =
 
 pub fn terminal(state:State)->Bool =
   state.status!="preparing" && state.status!="working" && state.status!="checking"
+
+// What the runner asked for, in its own words. The worker's notes say
+// what happened. Neither one can change a grant or a verdict.
+pub fn valid_goal(value:Bytes)->Bool =
+  value!="" && value.len<=4096 && utf8_error(value)==value.len
 
 pub fn add_path(paths:WordMap,path:Bytes)->Result[Unit,Bytes] = {
   if !valid_path(path) { return Err("invalid or reserved output path") }
@@ -123,6 +128,10 @@ fn payload(state:State)->Bytes = {
   field(dst,state.recovery_note)
   request(dst,state.answer)
   paths(dst,"allow",p.allowed)
+  if p.goal!="" {
+    field(dst,"goal")
+    field(dst,p.goal)
+  }
   for i in 0..map_len(p.group.names) {
     field(dst,"member")
     field(dst,map_key(p.group.names,i))
@@ -150,7 +159,7 @@ fn checksum(data:Bytes)->Result[Bytes,Bytes] = {
 }
 
 pub fn same_plan(a b:Plan)->Bool = {
-  if a.key!=b.key || a.job!=b.job || a.base!=b.base || a.parent!=b.parent ||
+  if a.key!=b.key || a.job!=b.job || a.goal!=b.goal || a.base!=b.base || a.parent!=b.parent ||
      a.origin!=b.origin || a.derived!=b.derived || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
      map_len(a.checks)!=map_len(b.checks) || !same_inputs(a.inputs,b.inputs,true) ||
      map_len(a.group.names)!=map_len(b.group.names) { return false }
@@ -227,9 +236,10 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     return Err("invalid note in attempt")
   }
   let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],if derived then parts[5] else "",
-                parts[5]=="fixed",word_map(),word_map(),strings(),inputs(),members())
+                parts[5]=="fixed",word_map(),word_map(),strings(),inputs(),members(),"")
   let answer=Answer(parts[11],parts[12],word_map(),word_map())
   let results=strings()
+  let mut goal=""
   let mut i=13
   while i<parts.len decreases parts.len-i {
     if parts.len-i<2 { return Err("truncated attempt option") }
@@ -258,6 +268,11 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
       text_set(plan.pins,j,parts[i])
       text_set(results,j,value)
       i=i+2
+    } else if tag=="goal" then {
+      if goal!="" || plan.derived=="proposal" || plan.derived=="combine" || !valid_goal(path) {
+        return Err("invalid goal in attempt")
+      }
+      goal=path
     } else if tag=="allow" then add_path(plan.allowed,path)?
     else if tag=="output" then add_path(answer.outputs,path)?
     else if tag=="delete" then add_path(answer.deletions,path)?
@@ -267,7 +282,10 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     return Err("invalid combined proposal")
   }
   if map_len(plan.inputs.names)>0 && map_len(plan.checks)==0 { return Err("inputs require checks") }
-  let state=State(plan,parts[6],parts[10],answer,parts[7],parts[8],results)
+  // The collections above are shared. Only the goal is still missing.
+  let whole=Plan(key,plan.job,plan.base,plan.parent,plan.origin,plan.derived,plan.fixed,
+                 plan.allowed,plan.checks,plan.pins,plan.inputs,plan.group,goal)
+  let state=State(whole,parts[6],parts[10],answer,parts[7],parts[8],results)
   if state.answer.kind=="ready" then {
     selected(plan,answer)?
     if state.candidate=="" || state.status!=verdict(plan,results) { return Err("invalid verdict") }

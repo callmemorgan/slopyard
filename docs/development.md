@@ -101,6 +101,14 @@ optionally at a historical `--decision ID`.
 ./dev start follow-up src/yard.slop
 ```
 
+Say what the worker is being asked to do with a goal. It stays with the
+attempt, separately from the worker's own notes, so whoever compares
+results later can see the intent behind each one.
+
+```sh
+./dev start shorter --goal 'Explain setup in under a page' README.md
+```
+
 The job records the starting decision ID. The helper checks the verifier
 pins at adoption and supplies that exact ID to [Yard](adoption.md). If a
 different result won, the old attempt stays available. A failing or

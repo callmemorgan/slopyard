@@ -183,7 +183,7 @@ fn apply(store:Store,key job base data note:Bytes)->Result[State,Bytes] = {
   if changes.len==0 { return Err("empty offer") }
   let after=assemble(local_tree,buf_bytes(updates),removed)?
   let expected=digest(after)?
-  let plan=Plan(key,job,base,"","","proposal",false,names,word_map(),strings(),inputs(),members())
+  let plan=Plan(key,job,base,"","","proposal",false,names,word_map(),strings(),inputs(),members(),"")
   let answer=Answer("ready",note,outputs,deletions)
   let proposal=State(plan,"","",answer,"unverified",expected,strings())
   fits(proposal)?
