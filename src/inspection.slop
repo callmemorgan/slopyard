@@ -5,7 +5,7 @@ use attempt.{State,load,terminal,same_answer,same_paths,same_plan,same_group,Evi
 use combination.{reconstruct}
 use reconciliation.{audit}
 use host.{invoke}
-use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,inspect_objects}
+use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,recovery_objects,inspect_objects}
 use store.{local,get}
 use catalog.{Graph,encode,decode}
 use history.{valid_id}
@@ -233,9 +233,7 @@ pub fn scan(root runs:Bytes,required:WordMap,expected:Bytes,mode:Mode)->Result[S
   if archive && !layout.has_checkpoints { return Err("missing backup checkpoint store") }
   let source=objects(root,false,archive)?
   let log=objects(join_bytes(runs,"/.adoptions"),true,archive)?
-  let private_root=join_bytes(runs,"/.checkpoints")
-  let recovery=if layout.has_checkpoints then objects(private_root,false,archive)?
-    else Objects(local(private_root),word_map(),word_map())
+  let recovery=recovery_objects(runs,layout.has_checkpoints,archive)?
   let input=Graph(head,source,log,recovery,layout.keys,local(""),strings())
   graph(input,runs,reader,required,expected,mode)
 }

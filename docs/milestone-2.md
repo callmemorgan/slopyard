@@ -121,8 +121,8 @@ For [external projects](projects.md) the host can set `check_timeout_seconds`
 in the profile. The driver passes this as `YARD_CHECK_TIMEOUT_SECONDS`
 to the native supervisor. A direct caller can also set it to a decimal
 integer between 1 and 3600. An invalid limit makes the check unavailable.
-Slopyard's own driver ignores that environment variable. The host controls
-the time budget for each run independently of the saved program digests.
+Slopyard's own driver ignores that environment variable and allows 180
+seconds. The host controls the time budget for each run independently of the saved program digests.
 The deadline includes child startup and execution. It starts after
 verifying inputs and preparing the sealed checker, once the child exists.
 
@@ -134,7 +134,9 @@ The runner validates the base, bindings, record size and any proposed
 changes before reserving a new attempt name. A request rejected during
 planning leaves the name available. Two requests can plan concurrently.
 The runner locks the name before recording a result, issuing a workspace
-or running a check. A failure during the first write can still leave an
+or running a check. If the first write fails, for example on a
+[full disk](storage.md#when-the-disk-is-full), the runner withdraws the
+name. A process killed at that point can still leave an
 [ambiguous marker](inspection.md). Never discard one on inference alone.
 
 When checkers move, [supply their new paths](recovery.md) in the saved

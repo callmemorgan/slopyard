@@ -87,6 +87,25 @@ class Development(ProjectCase):
         self.assertFalse(dest.exists())
         self.assertEqual(self.dev("current"), self.seed)
 
+    def test_usage_log_covers_this_runner_and_its_restored_copy(self):
+        for place in (self.repo / "usage.jsonl", self.repo / ".yard/log", self.runs / "log"):
+            refused = self.dev("usage", "--log", place, fail=True)
+            self.assertIn(b"keep exports separate", refused.stderr)
+            self.assertFalse(place.exists())
+        first = self.dev("usage", "--log", "usage.jsonl")
+        self.assertEqual((first["seed"], first["log"]["entries"]), (self.seed["id"], 1))
+        saved = self.dev("backup", "vault", "--incremental", fail=True)
+        self.assertIn(b"compiler-pin-missing", saved.stderr)
+        site = self.repo.parent
+        saved = json.loads(subprocess.check_output(
+            [self.repo / "yard", "backup", self.repo / ".yard", self.runs, site / "vault", "--incremental"]))
+        subprocess.check_output(
+            [self.repo / "yard", "restore-runner", site / "vault", saved["generation"], site / "restored"])
+        self.dev("--runner", "restored", "usage", "--log", "restored/log", fail=True)
+        again = self.dev("--runner", "restored", "usage", "--log", "usage.jsonl")
+        self.assertEqual((again["log"]["entries"], again["source"]["total"]), (2, first["source"]["total"]))
+        self.assertEqual(again["log"]["since_previous"]["growth"]["source"]["total"], {"objects": 0, "bytes": 0})
+
     def test_offer_review_and_adoption_without_git(self):
         # Two independent installations start with a common file but
         # different local state. No adapter or network operation is needed.
@@ -178,9 +197,47 @@ class Development(ProjectCase):
     def test_local_checks_ignore_external_deadline(self):
         from unittest.mock import patch
 
+        seen = self.repo.parent / "limit"
+        self.checks[0].write_text(f"#!/bin/sh\nprintf %s \"$YARD_CHECK_TIMEOUT_SECONDS\" > '{seen}'\n")
         with patch.dict(os.environ, {"YARD_CHECK_TIMEOUT_SECONDS": "invalid"}):
             self.dev("start", "local", "source")
             self.assertEqual(self.dev("finish", "local")["status"], "passed")
+        self.assertEqual(seen.read_text(), "180")
+
+    def test_recheck_after_the_project_checks_change(self):
+        self.dev("start", "slow", "source")
+        (self.runs / "slow/work/source").write_text("new\n")
+        self.checks[1].write_text(self.checks[1].read_text() + 'read -r value < source\ntest "$value" = new\n')
+        done = self.dev("finish", "slow", fail=True)
+        self.assertEqual([c["result"] for c in json.loads(done.stdout)["checks"]], ["passed", "unavailable"])
+        self.dev("adopt", "slow", fail=True)
+        for flags in ((), ("--refresh-inputs",)):
+            self.assertIn(b"--refresh-checks", self.dev("recheck", "again", "slow", *flags, fail=True).stderr)
+        self.assertFalse((self.runs / "again").exists())
+        fresh = self.dev("recheck", "again", "slow", "--refresh-checks")
+        self.assertEqual((fresh["status"], fresh["candidate"]), ("passed", json.loads(done.stdout)["candidate"]))
+        self.assertEqual(fresh["checks"][1]["sha256"], hashlib.sha256(self.checks[1].read_bytes()).hexdigest())
+        self.dev("adopt", "again")
+
+    def test_a_reconciliation_survives_new_project_checks(self):
+        self.result("one", {"source": "one\n"})
+        self.dev("start", "two", "source")
+        (self.runs / "two/work/source").write_text("two\n")
+        self.checks[0].write_text(self.checks[0].read_text() + "test -s source\n")
+        # A result that was in progress has to pass before it can take part.
+        self.dev("finish", "two", fail=True)
+        self.assertIn(b"not a passing local result", self.dev("reconcile", "merge", "one", "two", fail=True).stderr)
+        self.dev("recheck", "fresh", "two", "--refresh-checks")
+        self.dev("reconcile", "merge", "one", "fresh")
+        (self.runs / "merge/work/source").write_text("both\n")
+        self.checks[0].write_text(self.checks[0].read_text() + 'read -r value < source\ntest "$value" = both\n')
+        self.dev("finish", "merge", "ready", "--output", "source", "--note", "Both fit", fail=True)
+        self.assertEqual(self.dev("recheck", "again", "merge", "--refresh-checks")["status"], "passed")
+        seen = self.dev("review", "again")
+        self.assertEqual((seen["reconciliation"], seen["explanation"]), ("merge", "Both fit"))
+        self.assertEqual([(row["path"], row["outcome"], row["contributors"]) for row in seen["contributions"]],
+                         [("source", "reworked", ["fresh", "one"])])
+        self.dev("adopt", "again")
 
     def test_next_task_precedes_publication(self):
         self.assertEqual(self.dev("verify-mirror"), self.seed)
@@ -507,6 +564,7 @@ class Development(ProjectCase):
             self.assertIn(f"./dev {args[0]} NAME".encode(), done.stdout)
             self.assertNotIn(b"compiler", done.stdout)
         self.assertIn(b"--template", self.run_dev("create", "--help").stdout)
+        self.assertIn(b"./dev usage [--log FILE]", self.run_dev("usage", "--help").stdout)
         self.assertIn(b"unknown operation 'reconcil'", self.dev("reconcil", "a", fail=True).stderr)
 
     def test_reconciliation_goes_stale_with_its_decision(self):

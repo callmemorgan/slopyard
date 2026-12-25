@@ -37,6 +37,11 @@ compiler source from the adopted `slop.snapshot`. A configured external
 project can use `./dev --project CONFIG backup VAULT --incremental`.
 Both accept `--expect GENERATION` and `--dry-run`.
 
+After a recovery, leave the old vault unchanged and back up to a new one.
+One generation carries every decision and attempt. To keep the older
+generations too, create the new vault with
+[`copy-vault`](#copy-a-retained-set-to-a-new-vault) first.
+
 ## Disk writes on a first copy
 
 The writer can wait on up to 32 independent `fsync` operations at once.
@@ -138,6 +143,9 @@ fails without a success receipt.
   incomplete transfers. Only `verify-backup` checks the selected generation.
 
 ## Estimate retention
+
+This report covers a vault. For the project's own store and checkpoints,
+use a [storage report](storage.md).
 
 Stop transfers to the vault before taking the report.
 

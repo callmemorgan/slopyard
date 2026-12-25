@@ -2,6 +2,7 @@
 """Use Yard with its own checkout or a separately configured project."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +27,7 @@ WIDEST_GRANT = 8192  # bytes added to an attempt record, which holds 64 KiB
 PROJECT = None
 GIT_OPS = ("seed", "github", "patch", "verify-mirror")
 CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
+CHECK_SECONDS = 180  # stops a hang in Slopyard's own checks, with room for a busy machine
 GITHUB_JOB = "yard/github/"
 COMPILER_PIN = b"slop.snapshot"
 OBJECT_ID = re.compile(rb"[0-9a-f]{64}")
@@ -36,6 +39,7 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 ./dev seed [SNAPSHOT]
 ./dev current | history [DECISION]
 ./dev queue [--overlaps]                 # live attempt observations
+./dev usage [--log FILE]                 # stored bytes by class, growth since earlier entries
 ./dev restore DEST [--decision ID]         # new directory from adopted source
 ./dev extract DEST [--decision ID] (--entry PATH | --tree DIR)...
 ./dev inspect [--expect GENERATION]       # read-only; exit 2 if incomplete
@@ -58,6 +62,7 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 ./dev evidence NAME                       # compare local files with saved pins
 ./dev resume | recheck NEW PREVIOUS        # rebinds the current project checks
 ./dev recheck NEW PREVIOUS --refresh-inputs
+./dev recheck NEW PREVIOUS --refresh-checks  # pin today's checks and inputs instead
 ./dev replay | undo NEW PREVIOUS
 ./dev combine NAME MEMBER MEMBER ...       # one unverified proposal
 ./dev reconcile NAME MEMBER... [--goal TEXT] [--allow PATH]...
@@ -88,7 +93,7 @@ yard-project private PROFILE OPERATION ...
 yard-project --project DIR_OR_PROFILE OPERATION ...
 
 Project commands
-    current, history, queue [--overlaps], restore DEST [--decision ID]
+    current, history, queue [--overlaps], usage [--log FILE], restore DEST [--decision ID]
     extract DEST [--decision ID] (--entry PATH | --tree DIR)...
     start NAME [--goal TEXT] PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
     combine NAME MEMBER MEMBER ..., evidence NAME, adopt NAME
@@ -384,19 +389,20 @@ def project_task(name):
     return state
 
 
-def inherited(name, *, github=False, refresh=False, undo=False):
+def inherited(name, *, github=False, refresh=None, undo=False):
     """Bind a task's checker pins, in order, to the current trusted programs.
 
-    The paths may differ after the checkout moves. The digests may not, and
-    the native operation verifies each pin again before it runs anything."""
+    The paths may differ after the checkout moves. The digests may not, unless
+    the caller asks for a complete new suite. The native operation verifies
+    each pin again before it runs anything."""
     state = record("status", name)
     local = state["job"].startswith("yard/") and state.get("derivation") not in ("proposal", "combine")
     if not local or (state["job"].startswith(GITHUB_JOB) and not github):
         raise SystemExit("dev: explicitly review and check proposals before using them as local tasks")
     authorize_origin(state, removed=undo)
     current = trusted_checks()
-    if [c["sha256"] for c in state["checks"]] != [digest for _, digest in current]:
-        raise SystemExit("dev: expected a Yard task with the current project checks")
+    if refresh != "--refresh-checks" and [c["sha256"] for c in state["checks"]] != [d for _, d in current]:
+        raise SystemExit("dev: the project checks changed, recheck a frozen result with --refresh-checks")
     if not refresh and state.get("inputs") and set(inputs()) != {i["name"] for i in state["inputs"]}:
         raise SystemExit("dev: input declarations changed, recheck with --refresh-inputs")
     flag = "--check" if refresh else "--rebind"
@@ -750,12 +756,12 @@ def receive_offer(name, filename, expected, signer=None):
                   "--expect", expected, *extra)
 
 
-def handoff_path(value):
+def handoff_path(value, *outside):
     if not value:
         raise SystemExit(USAGE)
     path = Path.cwd() / value
     protected = [PROJECT.runner, PROJECT.root] if PROJECT else ([RESTORED] if RESTORED else [RUNS, STORE])
-    if any(path.resolve().is_relative_to(root.resolve()) for root in protected):
+    if any(path.resolve().is_relative_to(root.resolve()) for root in (*protected, *outside)):
         raise SystemExit("dev: keep exports separate from project source, runner and store")
     return path
 
@@ -870,6 +876,85 @@ def queue(*flags):
                 relevant.append(display_path({**change, "attempts": names}))
         result["overlaps"] = relevant
     return {**result, "current": current}
+
+
+def growth(new, old):
+    """Subtract every count. IDs and timestamps have no difference."""
+    return {key: growth(value, old[key]) if isinstance(value, dict) else value - old[key]
+            for key, value in new.items() if isinstance(value, (dict, int))}
+
+
+def shape(value):
+    """Every name in an entry with the type of its value."""
+    return {key: shape(item) for key, item in value.items()} if isinstance(value, dict) else type(value)
+
+
+def write_entry(log, line):
+    if log.write(line) != len(line):
+        raise OSError("no space for a whole usage log entry")
+    os.fsync(log.fileno())
+
+
+def create_log(path, line):
+    """Give a complete first entry its name in one step, or return False if the name is taken.
+
+    Nobody can meet an empty log, and a refused or killed command leaves nothing."""
+    with open(os.open(path.parent, os.O_WRONLY | os.O_TMPFILE | os.O_CLOEXEC, 0o600), "wb", buffering=0) as log:
+        write_entry(log, line)
+        try:
+            # Python only follows this link to the unnamed file if it is given a descriptor as well.
+            os.link(f"/proc/self/fd/{log.fileno()}", path, src_dir_fd=log.fileno(), follow_symlinks=True)
+        except FileExistsError:
+            return False
+    return True
+
+
+def storage_report(filename=None):
+    """Count stored files by class, optionally against a private log of earlier reports."""
+    if filename is None:
+        return record("usage")
+    path = handoff_path(filename, *(() if PROJECT else (ROOT,)))
+    report = record("usage")
+    time = "%Y-%m-%dT%H:%M:%SZ"
+
+    def stamped():
+        entry = {"at": datetime.now(timezone.utc).strftime(time), **report}
+        return entry, json.dumps(entry, separators=(",", ":")).encode() + b"\n"
+
+    entry, line = stamped()
+    past, since = [], (None, None)
+    if os.path.lexists(path) or not create_log(path, line):
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with open(path, "r+b", buffering=0, opener=lambda name, _: os.open(name, flags)) as log:
+            info = os.fstat(log.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                    or info.st_mode & 0o077):
+                raise SystemExit("dev: expected a private usage log, a regular file with mode 0600")
+            fcntl.flock(log, fcntl.LOCK_EX)
+            data = log.readall()
+            if not data:
+                raise SystemExit("dev: expected a usage log, but this file is empty")
+            entry, line = stamped()
+            try:
+                if not data.endswith(b"\n"):
+                    raise ValueError("partial entry")
+                past = [json.loads(old) for old in data.splitlines()]
+                for old in past:
+                    if shape(old) != shape(entry) or old["type"] != entry["type"]:
+                        raise ValueError("unexpected entry")
+                    datetime.strptime(old["at"], time)
+            except ValueError as error:
+                raise SystemExit("dev: damaged usage log, keep it and start a new one") from error
+            if any(old["seed"] != entry["seed"] for old in past):
+                raise SystemExit("dev: usage log belongs to a runner with a different seed decision")
+            since = [{"at": old["at"], "growth": growth(report, old)} for old in (past[0], past[-1])]
+            try:
+                write_entry(log, line)
+            except OSError:
+                log.truncate(len(data))
+                raise
+    return {**report, "log": {"at": entry["at"], "entries": len(past) + 1, "since_first": since[0],
+                              "since_previous": since[1]}}
 
 
 def review(name, mode=None, destination=None):
@@ -1193,7 +1278,7 @@ def main(op, *args):
         os.environ["YARD_STORE"] = str(STORE)
         os.environ["YARD_CHECK_TIMEOUT_SECONDS"] = str(PROJECT.timeout)
     else:
-        os.environ.pop("YARD_CHECK_TIMEOUT_SECONDS", None)
+        os.environ["YARD_CHECK_TIMEOUT_SECONDS"] = str(CHECK_SECONDS)
         os.environ["SLOP_DIR"] = str(Path(os.environ.get("SLOP_DIR", ROOT / ".toolchain/sloplang")).resolve())
     if op == "github":
         return github(args)
@@ -1252,6 +1337,8 @@ def main(op, *args):
         return inspect_project(*args)
     if op == "queue" and args in ((), ("--overlaps",)):
         return queue(*args)
+    if op == "usage" and (not args or (len(args) == 2 and args[0] == "--log")):
+        return storage_report(*args[1:])
     if op == "restore" and (len(args) == 1 or (len(args) == 3 and args[1] == "--decision")):
         return restore_source(args[0], args[2] if len(args) == 3 else None)
     if op == "extract" and len(args) >= 3:
@@ -1286,8 +1373,8 @@ def main(op, *args):
     if op == "compiler" and len(args) == 2 and args[0] in ("save", "restore"):
         return compiler(*args)
     if (op in ("resume", "recheck") and len(args) == 2) or (
-            op == "recheck" and args[2:] == ("--refresh-inputs",)):
-        _, flags = inherited(args[1], refresh=len(args) == 3)
+            op == "recheck" and args[2:] in (("--refresh-inputs",), ("--refresh-checks",))):
+        _, flags = inherited(args[1], refresh=args[2] if len(args) == 3 else None)
         return record(op, *args[:2], *flags)
     if op == "adopt" and len(args) == 1:
         task = project_task(args[0])
@@ -1337,7 +1424,7 @@ if __name__ == "__main__":
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
                                   "evidence", "private", "offer", "receive", "review", "restore", "verify-offer",
-                                  "preview", "checkpoint", "extract", "brief")
+                                  "preview", "checkpoint", "extract", "brief", "usage")
             if argv[2] == "finish" and len(argv) > 4 and argv[4] in (
                     "partial", "report", "infeasible", "interrupted"):
                 offline = True

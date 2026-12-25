@@ -85,10 +85,10 @@ met more than its own goal. The grader also recomputed the account of
 whose change was taken, kept out or rewritten, and it was exact in both.
 
 A line merge with default Git settings left six conflicts between the
-three. The keys and
-the session fix alone merged with none, and that merge passed all 32
-project tests. It also let an API key outlive its promised lifetime,
-which was the fault the session fix had been asked to remove.
+three. The keys and the session fix alone merged with none, and that
+merge passed all 32 project tests. It also let an API key outlive its
+promised lifetime, which was the fault the session fix had been asked
+to remove.
 
 The helper now grants the files of an adoption that overtook an older
 result. Repeating the refused assignment on a copy of that runner
@@ -99,6 +99,34 @@ collection while reading it.
 This was one synthetic project with one resolver on each route. Every
 worker was an agent. It says little about larger conflicts or weaker
 checks.
+
+### A real conflict in this project
+
+On the same day three finished changes to Yard met the adopted
+`reconcile` work. They were [storage reports](storage.md), corrected
+recovery guides and a longer limit for Yard's own checks. Combine and
+replay refused them. Reconcile opened with 13 paths to decide and 13
+already in place.
+
+A fresh agent settled them from the brief. A second one accounted for
+every changed line and reported no defect. The first answer was kept.
+Nobody told either agent about a clash the runner's operator already
+knew of.
+
+- Two results had each added a function called `usage` to the helper, in
+  different places. A line merge kept both without a conflict there. The
+  later one would have replaced the help for a mistyped command.
+- Storage reports counted a reconciliation's starting tree in the wrong
+  class, because that tree did not exist when they were written.
+- The rule that withdraws an unrecorded name did not cover `reconcile`.
+
+A line merge would have accepted the last two without a word as well.
+The resolver asked for two things the brief lacks. It should point out
+names defined on both sides and mark contributors who already worked
+from the current bytes.
+
+This is one conflict in one project, and the resolver and reviewer were
+agents of the same kind.
 
 ## Local storage observations
 
@@ -115,6 +143,11 @@ storage and uncontrolled filesystem caches. Pack sizes depend on the
 selected files and prior generation. Repeat the [project exercise](../examples/t3code)
 and [backup checks](incremental.md) on the intended storage before
 planning capacity.
+
+Tests now also [fill small disks](storage.md#what-has-been-measured) while
+Yard saves source, runs, combines, reconciles and adopts attempts, and
+writes or copies backups. That page names the operations and the ones
+left out. Those disks are `tmpfs`. Long-term growth has not been measured.
 
 ## Independent builds and recovery
 
@@ -188,6 +221,33 @@ One operator coordinated the trials. Disposable recipient keys stayed
 on their own machines and were removed with the temporary directories.
 No live project history or existing private vault moved. Test a real
 backup, independent key custody and a second operator separately.
+
+## Recovery from the documentation alone
+
+On December 24, 2026, a fresh agent recovered a synthetic project from a
+kit it had never seen. The kit held the offline source, a runner vault,
+an encrypted private vault, the checker and a card with the expected
+IDs. A separate identity file decrypted the private vault. The commands
+ran in an environment with only those files, and the agent had no help
+from whoever prepared them.
+
+It built Slop and Yard, restored the history and read the note left by an
+interrupted worker. It finished that task from the checkpoint, adopted
+it, restored the private file and made a new backup. A separate grader
+used its own reader for the storage format. The final source passed 28
+behavior checks the operator had not seen, every earlier decision matched
+and no private value appeared in a store, vault or log.
+
+The operator's largest gap was a missing project profile. It had to read
+the helper's source to write one. The [recovery guide](recovery.md) now
+says what a kit needs, where to start and what to do with the interrupted
+attempt.
+
+This tested the documentation, not a person. The operator was an agent
+working on the same machine as the sender. It read its own build log from
+outside the prepared environment once and disclosed it. Its session also
+began with this repository's contributor notes and commit titles. The
+grader found no step that depended on them.
 
 ## What to repeat before relying on an installation
 

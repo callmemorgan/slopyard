@@ -24,6 +24,7 @@ for the T3 Code trials, recovery tests and remaining limits.
 | --- | --- |
 | Give a worker a task | [Create a project](docs/yard-first.md) or [connect an existing checkout](docs/projects.md) |
 | See what is ready | [Queue and overlapping paths](docs/queue.md), [preview and guarded submission](docs/preview.md) |
+| Watch disk use | [Storage reports and full disks](docs/storage.md) |
 | Decide what to keep | [Check inputs](docs/evidence.md), [combine results](docs/combination.md), [reconcile competing ones](docs/reconciliation.md), [adopt](docs/adoption.md), [replay or undo](docs/composition.md) |
 | Exchange work offline | [Offers](docs/offers.md) and [optional signatures](docs/signatures.md) |
 | Version local configuration | [Private files](docs/private.md) and [recipient changes](docs/rotation.md) |
@@ -39,8 +40,8 @@ Yard does not read ignore files or detect sensitive data elsewhere.
 
 ## Build
 
-If you already have a trusted Yard release, see the
-[runtime and offline installation guide](docs/installation.md).
+If you have a trusted Yard release or its offline source kit, follow the
+[installation guide](docs/installation.md). `make toolchain` needs the network.
 An adopted project can [package both archives](docs/release.md)
 from a restored runner without Git.
 
@@ -136,6 +137,7 @@ Keep the store outside the source. The store's parent and the destination's pare
 | `yard current STORE RUNS` | Current decision with its verified snapshot ID |
 | `yard adopt STORE RUNS ATTEMPT EXPECTED_DECISION` | Decision selecting the passed candidate, conditional on the previous decision ID |
 | `yard history STORE RUNS [DECISION]` | Up to 32 decisions, newest first, one JSON object per line |
+| `yard usage STORE RUNS` | Stored [objects and bytes by class](docs/storage.md), readable while workers are active |
 | `yard inspect STORE RUNS [--require SNAPSHOT]... [--expect GENERATION]` | A verified [recovery inventory](docs/inspection.md) for a stopped runner. Exit 2 includes a report explaining incomplete coverage. |
 | `yard backup STORE RUNS VAULT [--incremental [--dry-run]] [--require SNAPSHOT]... [--expect GENERATION]` | A verified generation receipt or a read-only incremental plan |
 | `yard transfer SOURCE_VAULT GENERATION VAULT [--dry-run] [--require SNAPSHOT]...` | Payload copied and reused, or a plan to copy a full or incremental generation |

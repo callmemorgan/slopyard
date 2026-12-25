@@ -25,6 +25,8 @@ had never existed and humans had never written software?”
   and check them before adopting any of the individual answers. When they
   conflict, assign a [reconciliation](docs/reconciliation.md) and start
   from `./dev brief NAME`. Record the assignment with `--goal` on `start`.
+- `./dev usage [--log FILE]` [counts stored bytes by class](docs/storage.md).
+  The counts give no permission to remove anything.
 - Keep [private configuration](docs/private.md) in a separate encrypted
   vault. Never use real credentials in fixtures. `make check-private`
   exercises age, recovery and a disposable public mirror.

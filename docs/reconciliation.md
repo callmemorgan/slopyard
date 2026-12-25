@@ -103,6 +103,8 @@ brief lists those adoptions with their goals and marks any path it left out.
 
 Older results may have passed under earlier checks. That is fine here,
 because only the reconciled candidate counts and it runs today's checks.
+If the checks changed before the result finished, finish it and
+[recheck it](evidence.md#relocate-or-upgrade) with `--refresh-checks`.
 Every contributor still needs to be a passing local result from this
 runner's history. Check an [offer](offers.md) first. A GitHub import
 cannot take part, even after its check. Adopt it with its own commands or

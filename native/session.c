@@ -4,15 +4,18 @@
 #include "run.h"
 #include <dirent.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 
 /* The locked Slop process and its helpers share one open file description.
  * No global runner lock is held while an attempt is working or checking. */
 #define LIMIT 65536
 #define RUN_MARK ".yard-runs-v1"
 #define JOB_MARK ".yard-attempt-v1"
+#define RECORD_STAGE ".state.tmp"
 
 static void validate_key(const char *key)
 {
@@ -22,6 +25,14 @@ static void validate_key(const char *key)
     for (const char *p = key; *p; ++p)
         if (!strchr(alnum, *p) && !strchr("._-", *p))
             errx(1, "invalid attempt name");
+}
+
+static bool mark(int dir, const char *marker)
+{
+    if (fchmod(dir, 0700) < 0)
+        return false;
+    int fd = openat(dir, marker, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    return fd >= 0 && !fsync(fd) && !close(fd) && !fsync(dir);
 }
 
 /* A marker is an empty, private file. Only an empty directory owned by
@@ -44,17 +55,91 @@ static void marker_at(int dir, const char *marker, bool create, bool archive)
     if (next_entry(entries))
         errx(1, "refusing to claim a nonempty directory");
     closedir(entries);
-    if (fchmod(dir, 0700) < 0)
-        err(1, "make runner directory private");
-    int fd = openat(dir, marker, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-    if (fd < 0 || fsync(fd) < 0 || close(fd) < 0)
+    if (!mark(dir, marker))
         err(1, "create runner marker");
-    sync_dir(dir);
 }
 
 static void owned(int dir, const char *marker, bool create)
 {
     marker_at(dir, marker, create, false);
+}
+
+/* A name without a record makes the whole runner incomplete and blocks
+ * its backup. Take back a new name if nothing was recorded under it,
+ * for example on a full disk. A killed process can still leave one. */
+static void withdraw(int runs, const char *key, int dir)
+{
+    int code = errno;
+    DIR *entries = fdopendir(directory(dir, "."));
+    struct dirent *entry = NULL;
+    while (entries && (entry = next_entry(entries)))
+        if (strcmp(entry->d_name, JOB_MARK) && strcmp(entry->d_name, RECORD_STAGE))
+            break;
+    if (entries && !entry) {
+        unlinkat(dir, RECORD_STAGE, 0);
+        unlinkat(dir, JOB_MARK, 0);
+        unlinkat(runs, key, AT_REMOVEDIR);
+    }
+    if (entries)
+        closedir(entries);
+    errno = code;
+}
+
+/* Continue in the child. The attempt lock belongs to both processes, so
+ * nobody else can use the name before it is recorded or withdrawn. */
+static void supervise_first_record(int runs, const char *key)
+{
+    pid_t child = fork();
+    if (!child) {
+        close(runs);
+        return;
+    }
+    int status = 0;
+    if (child > 0 && TEMP_FAILURE_RETRY(waitpid(child, &status, 0)) < 0)
+        err(1, "wait for attempt");
+    if ((child < 0 || status) && !TEMP_FAILURE_RETRY(flock(runs, LOCK_EX)))
+        withdraw(runs, key, ATTEMPT_FD);
+    if (child < 0)
+        err(1, "start attempt");
+    if (WIFSIGNALED(status)) {
+        signal(WTERMSIG(status), SIG_DFL);
+        raise(WTERMSIG(status));
+    }
+    exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+}
+
+/* Return the locked attempt directory. A command that waited for the
+ * lock may wake up with a name its creator withdrew. It then starts over,
+ * so one of several waiters creates the name again and the others wait
+ * for that one. Only the holder of an attempt lock withdraws a name, so
+ * the result cannot disappear. A withdrawal takes the runner lock while
+ * it holds the attempt lock. Never wait for an attempt lock while holding
+ * the runner lock. */
+static int lock_name(int runs, const char *key, bool create, bool attempt, bool *fresh)
+{
+    for (;;) {
+        if (TEMP_FAILURE_RETRY(flock(runs, LOCK_EX)) < 0)
+            err(1, "lock runner directory");
+        owned(runs, RUN_MARK, create);
+        *fresh = create && attempt && !mkdirat(runs, key, 0700);
+        int dir = create && !*fresh ? make_directory(runs, key) : directory(runs, key);
+        if (*fresh && (!mark(dir, JOB_MARK) || fsync(runs))) {
+            withdraw(runs, key, dir);
+            err(1, "create attempt %s", key);
+        }
+        owned(dir, JOB_MARK, create);
+        if (flock(runs, LOCK_UN) < 0)
+            err(1, "unlock runner directory");
+        struct stat held, named;
+        if (TEMP_FAILURE_RETRY(flock(dir, LOCK_EX)) < 0 || fstat(dir, &held) < 0)
+            err(1, "lock attempt");
+        if (!fstatat(runs, key, &named, AT_SYMLINK_NOFOLLOW)) {
+            if (held.st_dev == named.st_dev && held.st_ino == named.st_ino)
+                return dir;
+        } else if (errno != ENOENT)
+            err(1, "find attempt %s", key);
+        close(dir);
+    }
 }
 
 static void lock_and_exec(int argc, char **argv)
@@ -78,18 +163,18 @@ static void lock_and_exec(int argc, char **argv)
         errx(1, "expected separate store and runner directories");
     close(store);
 
-    if (TEMP_FAILURE_RETRY(flock(runs, LOCK_EX)) < 0)
-        err(1, "lock runner directory");
-    owned(runs, RUN_MARK, create);
-    int dir = create ? make_directory(runs, key) : directory(runs, key);
-    owned(dir, JOB_MARK, create);
-    close(runs);
-    if (TEMP_FAILURE_RETRY(flock(dir, LOCK_EX)) < 0 || dup2(dir, ATTEMPT_FD) < 0)
-        err(1, "lock attempt");
+    bool fresh;
+    int dir = lock_name(runs, key, create, !decision, &fresh);
+    if (dup2(dir, ATTEMPT_FD) < 0)
+        err(1, "hold attempt lock");
     if (dir != ATTEMPT_FD)
         close(dir);
     if (fcntl(ATTEMPT_FD, F_SETFD, 0) < 0)
         err(1, "inherit attempt lock");
+    if (fresh)
+        supervise_first_record(runs, key);
+    else
+        close(runs);
 
     char *exe = realpath("/proc/self/exe", NULL);
     if (!exe || !strrchr(exe, '/'))
@@ -164,13 +249,13 @@ static void write_state(void)
     char data[LIMIT + 1];
     size_t n = read_all(STDIN_FILENO, data);
     // A crashed writer may have left its private staging file.
-    if (unlinkat(ATTEMPT_FD, ".state.tmp", 0) < 0 && errno != ENOENT)
+    if (unlinkat(ATTEMPT_FD, RECORD_STAGE, 0) < 0 && errno != ENOENT)
         err(1, "clear private state staging file");
-    int fd = openat(ATTEMPT_FD, ".state.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int fd = openat(ATTEMPT_FD, RECORD_STAGE, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0)
         err(1, "stage attempt record");
     write_all(fd, data, n);
-    if (fsync(fd) < 0 || close(fd) < 0 || renameat(ATTEMPT_FD, ".state.tmp", ATTEMPT_FD, "state") < 0)
+    if (fsync(fd) < 0 || close(fd) < 0 || renameat(ATTEMPT_FD, RECORD_STAGE, ATTEMPT_FD, "state") < 0)
         err(1, "install attempt record");
     sync_dir(ATTEMPT_FD);
 }

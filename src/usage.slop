@@ -1,0 +1,183 @@
+// Account for the files of a live runner. Every stored object lands in
+// the first class that names it. This is arithmetic over a set of
+// observations. It verifies no file contents and grants no permission.
+use std.tree.{tree_is,EntryKind}
+use inventory.{Objects,children,runner_layout,read_attempt,objects,recovery_objects,keep,total}
+use store.{Store,local}
+use adoption.{decision,pointer}
+use host.{invoke}
+use attempt.{load,terminal}
+use attempt_json.{quote}
+
+type Count = {objects:usize,bytes:usize}
+type Area = {objects:Objects,kept:WordMap,used:WordMap}
+type Records = {open:WordMap,closed:WordMap,unknown:WordMap,work:WordMap,
+                candidates:WordMap,live:WordMap,done:WordMap}
+
+fn area(items:Objects)->Area = Area(items,word_map(),word_map())
+
+fn head(store:Store,runs:Bytes)->Result[Bytes,Bytes] =
+  pointer(invoke("yard-run","inspect",store.path,runs,"","")?)
+
+fn number(dst:Buffer,name:Bytes,value:usize)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_push(dst,58)
+  buf_append(dst,number_text(value))
+}
+
+fn sum(a b:WordMap)->Result[Count,Bytes] = Ok(Count(map_len(a)+map_len(b),total(a,total(b,0)?)?))
+
+// Each part has a leading comma, like every later field. The group drops
+// the first one.
+fn group(dst:Buffer,name:Bytes,parts:Buffer)->Unit = {
+  let body=buf_take_bytes(parts)
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_append(dst,":{")
+  buf_append(dst,body[1..body.len])
+  buf_push(dst,125)
+}
+
+fn counts(dst:Buffer,name:Bytes,n:Count)->Unit = {
+  let parts=buffer()
+  number(parts,"objects",n.objects)
+  number(parts,"bytes",n.bytes)
+  group(dst,name,parts)
+}
+
+fn count(dst:Buffer,name:Bytes,whole part:Count)->Unit =
+  counts(dst,name,Count(whole.objects-part.objects,whole.bytes-part.bytes))
+
+// Follow each snapshot once. An object already held by an earlier class
+// adds nothing to this one.
+fn claim(dst:Buffer,a:Area,name:Bytes,ids:WordMap)->Result[Unit,Bytes] = {
+  let before=sum(a.kept,a.used)?
+  for i in 0..map_len(ids) {
+    let id=map_key(ids,i)
+    if !map_has(a.kept,id) { keep(a.objects,id,a.kept,a.used)? }
+  }
+  count(dst,name,sum(a.kept,a.used)?,before)
+  Ok()
+}
+
+fn begin(a:Area)->Result[Buffer,Bytes] = {
+  let parts=buffer()
+  number(parts,"snapshots",map_len(a.objects.manifests))
+  counts(parts,"total",sum(a.objects.manifests,a.objects.blobs)?)
+  Ok(parts)
+}
+
+fn finish(dst:Buffer,name:Bytes,a:Area,parts:Buffer)->Result[Unit,Bytes] = {
+  count(parts,"unreferenced",sum(a.objects.manifests,a.objects.blobs)?,sum(a.kept,a.used)?)
+  group(dst,name,parts)
+  Ok()
+}
+
+// Only the names inside an attempt directory are listed. A workspace is
+// counted without opening it.
+fn observe(r:Records,runs key:Bytes)->Result[Unit,Bytes] = {
+  let raw=read_attempt(runs,key,"read")?
+  let t=children(join_bytes(join_bytes(runs,"/"),key),false)?
+  for i in 1..tree_len(t) {
+    if tree_name(t,i)=="work" && tree_is(t,i,Directory) { map_put(r.work,key,1) }
+  }
+  if raw=="" {
+    map_put(r.unknown,key,1)
+    return Ok()
+  }
+  let state=load(raw,key)?
+  let closed=terminal(state)
+  map_put(if closed then r.closed else r.open,key,raw.len)
+  map_put(r.candidates,state.plan.base,1)
+  // A reconciliation also names the tree its worker started from.
+  if state.plan.group.start!="" { map_put(r.candidates,state.plan.group.start,1) }
+  if state.candidate!="" { map_put(r.candidates,state.candidate,1) }
+  let points=if closed then r.done else r.live
+  if state.checkpoint!="" { map_put(points,state.checkpoint,1) }
+  if state.plan.origin!="" { map_put(points,state.plan.origin,1) }
+  Ok()
+}
+
+fn records(runs:Bytes)->Result[Records,Bytes] = {
+  let names=runner_layout(runs)?.keys
+  let r=Records(word_map(),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
+  let problem=buffer()
+  for i in 0..map_len(names) {
+    let key=map_key(names,i)
+    scratch {
+      match observe(r,runs,key) {
+        Ok => (),
+        Err(reason) => { buf_append(problem,reason) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(join_bytes(join_bytes(key,": "),buf_take_bytes(problem))) }
+  }
+  Ok(r)
+}
+
+// Read the records before listing any objects. A writer installs objects
+// first, so everything a record names must be in the later listing. New
+// work that finishes in between counts as saved or unreferenced.
+pub fn account()->Result[Bytes,Bytes] = {
+  if argc()!=3 || arg(2)=="" { return Err("expected usage STORE RUNS") }
+  let store=local(arg(1))
+  let runs=arg(2)
+  let id=head(store,runs)?
+  let log=objects(join_bytes(runs,"/.adoptions"),true,false)?
+  let chain=word_map()
+  let selected=word_map()
+  let earlier=word_map()
+  let mut seed=id
+  let mut cursor=id
+  let mut left=map_len(log.blobs)
+  while cursor!="" decreases left {
+    if !map_has(log.blobs,cursor) { return Err(join_bytes("missing decision ",cursor)) }
+    if map_has(chain,cursor) { return Err("cycle in decision history") }
+    map_put(chain,cursor,map_get(log.blobs,cursor))
+    let d=decision(log.store,cursor)?
+    map_put(if cursor==id then selected else earlier,d.snapshot,1)
+    seed=cursor
+    cursor=d.previous
+    left=left-1
+  }
+  let r=records(runs)?
+  let source=area(objects(store.path,false,false)?)
+  let points=area(recovery_objects(runs,runner_layout(runs)?.has_checkpoints,false)?)
+
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"usage.v1\",\"decision\":")
+  quote(dst,id)
+  buf_append(dst,",\"seed\":")
+  quote(dst,seed)
+  buf_append(dst,",\"snapshot\":")
+  quote(dst,map_key(selected,0))
+  let versions=begin(source)?
+  claim(versions,source,"selected",selected)?
+  claim(versions,source,"history",earlier)?
+  claim(versions,source,"candidates",r.candidates)?
+  claim(versions,source,"saved",source.objects.manifests)?
+  finish(dst,"source",source,versions)?
+  let recovery=begin(points)?
+  claim(recovery,points,"open",r.live)?
+  claim(recovery,points,"closed",r.done)?
+  finish(dst,"checkpoints",points,recovery)?
+
+  let none=word_map()
+  let linked=sum(chain,none)?
+  let choices=buffer()
+  counts(choices,"total",sum(log.blobs,none)?)
+  counts(choices,"history",linked)
+  count(choices,"unreferenced",sum(log.blobs,none)?,linked)
+  group(dst,"decisions",choices)
+  let work=buffer()
+  counts(work,"total",sum(r.open,r.closed)?)
+  counts(work,"open",sum(r.open,none)?)
+  counts(work,"closed",sum(r.closed,none)?)
+  number(work,"unknown",map_len(r.unknown))
+  group(dst,"attempts",work)
+  number(dst,"workspaces",map_len(r.work))
+  buf_append(dst,"}\n")
+  if head(store,runs)?!=id { return Err("decision changed during observation, repeat usage") }
+  Ok(buf_take_bytes(dst))
+}

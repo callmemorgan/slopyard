@@ -64,10 +64,13 @@ yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.
 check: check-snapshots check-agents check-loss check-backup
 
 # Both verifier directories build their own runner. Split the independent
-# suites across the worker slots in tests/check-{snapshots,agents}, which
-# have 30 seconds each.
-.PHONY: check-files check-inventory check-runner check-transfers check-portable check-decisions
-check-snapshots: check-stores check-files
+# suites across the worker slots in tests/check-{snapshots,agents}. Each
+# takes about 20 seconds on an idle machine. The helper allows 180.
+.PHONY: check-files check-inventory check-runner check-transfers check-portable check-decisions check-usage
+check-snapshots: check-stores check-files check-usage
+check-usage: all
+	$(PYTHON) tests/usage.py
+
 check-files: check-inventory
 	$(PYTHON) tests/roundtrip.py
 	$(PYTHON) tests/queries.py
@@ -112,11 +115,11 @@ check-portable: all
 	$(PYTHON) tests/portable.py
 	$(PYTHON) tests/inputs.py
 
-# The multi-page loss drill runs outside the 30-second verifier deadline.
+# The multi-page loss drill runs outside the verifier deadline.
 check-loss: all
 	$(PYTHON) tests/inspect_loss.py
 
-check-backup: all check-incremental
+check-backup: all check-incremental check-disk-full
 	$(PYTHON) tests/backup.py
 	CC="$(CC)" YARD_TEST_CFLAGS="$(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS)" \
 	  YARD_TEST_LDFLAGS="$(LDFLAGS) $(CRYPTO_RPATH) $(CRYPTO_LIBS)" $(PYTHON) tests/backup_sync.py
@@ -126,6 +129,11 @@ check-incremental: all
 	$(PYTHON) tests/vault_copy.py
 	$(PYTHON) tests/pack.py
 	$(PYTHON) tests/backup_crash.py
+
+# Use small private filesystems. Hosts without user namespaces skip this.
+.PHONY: check-disk-full
+check-disk-full: all
+	$(PYTHON) tests/disk_full.py
 
 # Exercise the same Slop capture code with two implementations of store.
 # Only the temporary test stage can see the in-memory implementation.

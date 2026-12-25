@@ -86,6 +86,8 @@ jobs:
       - run: make toolchain
       - name: Install age and OpenSSH for private history and signed offers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age openssh-client
+      - name: Let the disk exhaustion test mount private filesystems
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make check
       - run: make check-v1 check-git check-dev check-guides
       - name: Read the committed source into Yard and verify the mirror

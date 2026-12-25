@@ -179,6 +179,10 @@ conflicting file, symlink parent, missing source or decryption failure
 prevents publication. Nothing is executed from the snapshot. Trust the
 selected source before giving it access to real credentials.
 
+On a new machine, these commands need no profile. A project check that
+rejects extra files can fail in the combined directory. Run checks on
+the source alone.
+
 Each version stands alone for restore. With a trusted version ID you can
 recover an intact file set even if the selection pointer or a predecessor
 is damaged. `history` and `verify` still require the complete chain they
@@ -197,6 +201,14 @@ unselected scratch files. Prefer keeping private configuration outside
 workers and combining it with source only for a trusted consumer.
 There is no secret scanner. A value copied into ordinary source, a
 template, a log or a note can still travel with that data.
+
+To look for exact copies of the values in a restored `.env`, run this on
+the stores, vaults and logs. It prints only the names of matching files.
+A very short value can match by chance.
+
+```text
+sed -n 's/^[^=]*=//p' RESTORED/.env | grep . | grep -rlaFf - STORE RUNS VAULT LOGS
+```
 
 Yard passes private file data to and from age through Linux memory files.
 Only the encrypted envelope enters the ordinary subprocess input path.

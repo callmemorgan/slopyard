@@ -15,6 +15,7 @@ use pack.{pack_command,pack_usage}
 use offer.{offer_command,offer_usage}
 use queue.{queue}
 use reconciliation.{contributions}
+use usage.{account}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -37,6 +38,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard finish STORE RUNS ATTEMPT partial|interrupted|report|infeasible [--note TEXT]\n")
   buf_append(dst,"yard status STORE RUNS ATTEMPT [--expect EVIDENCE]\n")
   buf_append(dst,"yard queue STORE RUNS [--overlaps]\n")
+  buf_append(dst,"yard usage STORE RUNS\n")
   buf_append(dst,"yard retry STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard abandon STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM | --check PROGRAM]... [--input NAME=/FILE]...\n")
@@ -73,6 +75,7 @@ fn command()->Result[Bytes,Bytes] = {
     if argc()!=4 || arg(2)=="" || !valid_alias(arg(3)) { return Err(usage()) }
     return contributions(local(arg(1)),arg(2),arg(3))
   }
+  if op=="usage" { return account() }
   if op=="private" { return private_command() }
   if op=="offer" || op=="receive" { return offer_command() }
   if op=="pack" || op=="unpack" { return pack_command() }

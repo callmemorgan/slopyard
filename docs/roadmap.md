@@ -31,9 +31,10 @@ exercised, including the [T3 Code project](../examples/t3code).
 
 The [physical host drill](validation.md#physical-host-recovery) passed
 between Linux installations on separate machines, including x86-64 to
-ARM64 and back. It used synthetic project history. The remaining step
-is for a second operator to follow the [handoff instructions](machine-recovery.md)
-with independently stored media and separately recorded IDs.
+ARM64 and back. It used synthetic project history. A fresh agent has also
+[recovered a project](validation.md#recovery-from-the-documentation-alone)
+from the written instructions. The remaining step is for a second person
+to do the same with independently stored media and separately recorded IDs.
 
 1. Provision a trusted [runtime or offline source kit](installation.md).
    Run `doctor` on the destination filesystem before importing real work.
@@ -56,11 +57,16 @@ A running project accumulates checkpoints, frozen candidates and backup
 generations. [Retention accounting](incremental.md#estimate-retention)
 and `copy-vault` already let an operator plan and verify an independent
 copy of selected generations. Neither command removes data.
+[Storage reports](storage.md) count selected source, checkpoints,
+superseded work and unreferenced objects on a live runner, with an
+optional growth log. Tests fill small disks while Yard saves source, runs,
+reconciles and adopts attempts and copies backups. The older history has
+to verify while the disk is full and again after the next step. Proposals,
+offers and private vaults have
+[not been tested](storage.md#what-has-been-measured) that way.
 
-Measure a month of actual work, including failed attempts, on a separate
-pilot. Report how much space belongs to selected source, private
-checkpoints, superseded work and unreferenced objects. Exercise a
-restart after interrupted copying on nearly full storage. Any future
+Nobody has measured a month of actual work yet, including failed
+attempts. Run that on a separate pilot. Any future
 reclamation command needs to coordinate with readers, pin the exact
 reviewed plan and prove a recoverable copy exists before removing a
 single object. Keep reclamation disabled until those tests pass.
@@ -76,11 +82,14 @@ on different paths and results from an older decision. They also compare
 the account with a separate model on random trees.
 
 In a [first trial](validation.md#competing-results) two resolvers settled
-three competing changes to one synthetic package. Next, use it on real
-conflicts and record how often the resolver's first answer survives
-review. Yard cannot tell whether a passing outcome kept every goal. Find
-out which failures the project's checks miss before letting a resolver
-run unattended.
+three competing changes to one synthetic package. It has since settled
+one [real conflict](validation.md#a-real-conflict-in-this-project) in
+Yard, and the first answer survived review. Keep recording how often
+that happens. Make the brief point out names defined on both sides.
+
+Yard cannot tell whether a passing outcome kept every goal. Find out
+which failures the project's checks miss before letting a resolver run
+unattended.
 
 ## Deliberate limits
 

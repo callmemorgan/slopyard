@@ -66,7 +66,9 @@ only after stopping the worker and saving anything needed from its scratch.
 Each submitted candidate gets two clean restores. The runner pins the
 checkout's [snapshot checks](../tests/check-snapshots) and
 [agent checks](../tests/check-agents) at assignment. Each group has a separate
-30-second verifier deadline. `make check` also runs the longer
+180-second verifier deadline. A deadline leaves the result `unverified`,
+so [recheck](evidence.md#relocate-or-upgrade) it on a quieter machine.
+`make check` also runs the longer
 [loss drill](../tests/inspect_loss.py), [backup tests](../tests/backup.py),
 [incremental transfer tests](../tests/incremental.py)
 and [interruption tests](../tests/backup_crash.py) outside those deadlines.
@@ -117,7 +119,9 @@ For diagnostics, restore that ID into a new directory and run `make check`
 there with the same absolute `SLOP_DIR`. Use `./dev recheck NEW PREVIOUS`
 to repeat the original checks on the frozen bytes. Resume, recheck,
 replay and undo bind the saved checker digests to the current project
-programs. Adoption requires results from those exact paths. Check a
+programs. If those programs changed while you worked, finish anyway and
+recheck with [`--refresh-checks`](evidence.md#relocate-or-upgrade).
+Adoption requires results from those exact paths. Check a
 [direct handoff](offers.md) with `./dev check NEW NAME --trust CANDIDATE`.
 GitHub imports require the separate [GitHub trust step](github.md).
 
@@ -191,7 +195,9 @@ step at a time. An already matching tree produces an empty patch.
 `patch` and `verify-mirror` never commit or push. Review the actual content for private
 data. Scoped outputs cannot catch a credential copied into a selected file.
 
-Run `make check-dev` for the disposable mirror tests. Rebuild the runner
+Use `./dev usage --log FILE` to [follow storage growth](storage.md).
+`make check` also fills small private disks when user namespaces are
+available. Run `make check-dev` for the disposable mirror tests. Rebuild the runner
 with `make` after updating the checkout. A running Yard process keeps its
 original executable and helpers across a rebuild. Identical builds reuse
 one directory. Old builds stay in `build/runners/` until `make clean`.

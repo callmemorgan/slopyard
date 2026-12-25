@@ -5,6 +5,9 @@ You can try a project with a folder and one trusted check. No account,
 server or Git repository is required. Keep independent copies of
 important data. A working directory provides no security sandbox.
 
+With only the source kit, go to [Build from the source kit](#build-from-the-source-kit).
+To recover a lost machine, build it first, then follow `yard/docs/recovery.md`.
+
 ## Pick an archive
 
 Obtain the expected release ID or checksums from a trusted source.
@@ -136,7 +139,7 @@ to select its adopted source explicitly.
 Install GNU Make, a C11 compiler, standard build tools, pkg-config and
 the OpenSSL development files. Start at the extracted source kit's root
 on an executable filesystem. Use trusted source. These steps run code
-from both snapshots.
+from both snapshots. Allow several minutes.
 
 ```sh
 make -C slop check verify-seed

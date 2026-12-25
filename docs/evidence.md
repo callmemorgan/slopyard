@@ -104,7 +104,11 @@ Reports omit the `inputs` field for attempts without declarations.
 - To change inputs deliberately, run
   `./dev recheck fresh build42 --refresh-inputs`. This uses the same
   frozen candidate and checker digests with the current input set.
-  Inspect the new verdict before adoption. Native `recheck --check`
+  Inspect the new verdict before adoption.
+- If the project's own checks changed while a result was in progress,
+  its old programs are `unavailable`. Run
+  `./dev recheck fresh build42 --refresh-checks` to pin today's programs
+  and inputs for the same frozen candidate. Native `recheck --check`
   defines a complete new suite, including only the new `--input` pairs.
   For GitHub proposals, use [the trust step](github.md) again.
 - For a working task, finish with its assigned installation. If a

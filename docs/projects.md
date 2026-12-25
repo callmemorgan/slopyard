@@ -158,8 +158,22 @@ To reuse this full backup, run `./yard transfer /trusted/media/vault GENERATION 
 For subsequent backups use `project_dev backup /trusted/media/incremental --incremental`.
 Add `--dry-run` to estimate the [missing objects](incremental.md).
 
-Point a trusted copy of the profile at `/private/new-runner`. Run
-`inspect --expect GENERATION` before making changes. Inspection and backup
+Point a trusted copy of the profile at `/private/new-runner`. If the
+profile is lost, write a new one, such as `/private/project.json`.
+
+```json
+{
+  "type": "yard.project.v1",
+  "source": "original",
+  "runner": "new-runner",
+  "checks": ["checks/verify"]
+}
+```
+
+Only `seed` reads `source`, so that path can be missing after a restore.
+List the same checks in the order shown by `yard status` for an old attempt.
+
+Run `inspect --expect GENERATION` before making changes. Inspection and backup
 work without the mirror or installed checks. To resume a checkpoint with
 `resume NEW OLD`, supply the same checks in order, possibly at new paths.
 A restore is a separate runner. Keep only one writer responsible for each

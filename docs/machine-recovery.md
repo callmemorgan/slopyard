@@ -1,5 +1,6 @@
-# Recover with the sender offline
+# Rehearse recovery with the sender offline
 
+To recover a real backup, go to [recovery](recovery.md) instead.
 Use this drill to test another Linux installation before relying on it.
 It creates a synthetic project, saves a worker in mid-task and destroys
 the trial sender's working directories. The receiver builds on that
