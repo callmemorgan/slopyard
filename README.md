@@ -24,7 +24,7 @@ for the T3 Code trials, recovery tests and remaining limits.
 | --- | --- |
 | Give a worker a task | [Create a project](docs/yard-first.md) or [connect an existing checkout](docs/projects.md) |
 | See what is ready | [Queue and overlapping paths](docs/queue.md), [preview and guarded submission](docs/preview.md) |
-| Decide what to keep | [Check inputs](docs/evidence.md), [combine results](docs/combination.md), [adopt](docs/adoption.md), [replay or undo](docs/composition.md) |
+| Decide what to keep | [Check inputs](docs/evidence.md), [combine results](docs/combination.md), [reconcile competing ones](docs/reconciliation.md), [adopt](docs/adoption.md), [replay or undo](docs/composition.md) |
 | Exchange work offline | [Offers](docs/offers.md) and [optional signatures](docs/signatures.md) |
 | Version local configuration | [Private files](docs/private.md) and [recipient changes](docs/rotation.md) |
 | Survive a machine loss | [Inspect](docs/inspection.md), [back up](docs/incremental.md), [pack an update](docs/pack.md), [recover](docs/recovery.md) or [extract selected paths](docs/extraction.md) |

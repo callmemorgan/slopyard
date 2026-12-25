@@ -67,6 +67,8 @@ guess the contents of a lost record.
   `checkpoint` and the original `resumed_from` checkpoint. Parent and
   child can both have advanced since the resume. Yard checks every parent
   edge, rejects cycles and verifies both checkpoint references.
+- For a [reconciliation](reconciliation.md) it recomputes the starting tree
+  and requires an outcome for every contribution.
 - For each [combined proposal](combination.md) the report lists
   `members` with their names and evidence digests. Inspection checks
   every contributor, follows branching dependencies and reconstructs

@@ -75,7 +75,7 @@ def handoff(source, compiler, runtime=None):
 
 def installed_guides(source, runtime):
     """Run the same trusted examples with the tools in the extracted package."""
-    names = ["yard-first", "preview", "combination", "extraction", "offers"]
+    names = ["yard-first", "preview", "combination", "reconciliation", "extraction", "offers"]
     if shutil.which("ssh-keygen"):
         names.append("signatures")
     if shutil.which("age") and shutil.which("age-keygen"):
@@ -123,7 +123,7 @@ class Guides(unittest.TestCase):
         self.assertIn(b'"copied_bytes":0', out)
 
     def test_local_projects(self):
-        for guide in ("yard-first", "preview", "combination", "extraction", "offers"):
+        for guide in ("yard-first", "preview", "combination", "reconciliation", "extraction", "offers"):
             with self.subTest(guide=guide):
                 exercise(commands(DOCS / (guide + ".md")))
 

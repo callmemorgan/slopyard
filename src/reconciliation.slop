@@ -1,0 +1,520 @@
+// One worker weighs several checked answers. Everything they agree on is
+// already in its workspace. Every other contributed path needs an explicit
+// outcome, and only the exact candidate can earn a new verdict.
+use history.{header,entry,describe}
+use projection.{encoded,sorted,assemble,seek,line}
+use store.{Store,local,layout,install,verify}
+use host.{invoke}
+use attempt.{Plan,Answer,State,Members,load,working,members,add_member,add_path,selected,fits}
+use combination.{changes}
+use generation.{digest}
+use attempt_json.{quote,optional,member_fields}
+
+// Keys are "path_hex member", so sorting groups the claims on a path and
+// keeps the order of a manifest. The columns survive scratch memory.
+type Claims = {keys:WordMap,names:Strings,before:Strings,after:Strings}
+
+// A state is 0 when the current tree already has the change, 1 when the
+// answers agree on it and 2 when a worker has to decide.
+type Weighed = {states:WordMap,names:Strings,rows:Strings}
+
+type Table = {claims:Claims,weighed:Weighed,current:Bytes,dirs:WordMap,start:Bytes,group:Members}
+
+fn gather(store:Store,claims:Claims,base current member:Bytes,state:State)->Result[Unit,Bytes] = {
+  let before=if state.plan.base==base then current else layout(store,state.plan.base)?
+  let d=changes(before,layout(store,state.candidate)?,state.answer)?
+  for i in 0..map_len(d.names) {
+    let name=map_key(d.names,i)
+    let n=map_len(claims.keys)
+    map_put(claims.keys,join_bytes(join_bytes(encoded(name)," "),member),n)
+    text_set(claims.names,n,name)
+    text_set(claims.before,n,text_get(d.before,i))
+    text_set(claims.after,n,text_get(d.after,i))
+  }
+  Ok()
+}
+
+// The end of the run of claims on the path at pos.
+fn run_end(in claims:Vec[Bytes],pos:usize)->usize = {
+  let prefix=claims[pos][0..find_byte(claims[pos],0,32)+1]
+  let mut end=pos+1
+  while end<claims.len && starts_with(claims[end],0,prefix) decreases claims.len-end { end=end+1 }
+  end
+}
+
+// Compare every claim with the current tree, not with the tree its author
+// saw. An edit prepared against other bytes cannot count as agreement on
+// its own. Two workers with the same replacement do agree. A change the
+// current tree already has cannot be overruled without someone saying so.
+fn weigh(claims:Claims,current:Bytes,live:WordMap)->Weighed = {
+  let w=Weighed(word_map(),strings(),strings())
+  let mut pairs=Vec[Bytes]()
+  for i in 0..map_len(claims.keys) { pairs.push(map_key(claims.keys,i)) }
+  let ordered=sorted(pairs)
+  let mut cursor=header().len
+  let mut pos=0
+  while pos<ordered.len decreases ordered.len-pos {
+    let split=find_byte(ordered[pos],0,32)
+    let path=ordered[pos][0..split]
+    let end=run_end(ordered,pos)
+    cursor=seek(current,cursor,path)
+    let here=line(current,cursor,path)
+    let mut value=""
+    let mut remaining=0
+    let mut fresh=false
+    let mut differ=false
+    for i in pos..end {
+      let k=map_get(claims.keys,ordered[i])
+      let after=text_get(claims.after,k)
+      if after!=here {
+        if remaining>0 && after!=value { differ=true }
+        if text_get(claims.before,k)==here { fresh=true }
+        value=after
+        remaining=remaining+1
+        map_put(live,ordered[i][split+1..ordered[i].len],1)
+      }
+    }
+    let n=map_len(w.states)
+    map_put(w.states,path,if remaining==0 then 0
+      else if fresh && !differ && remaining==end-pos then 1 else 2)
+    text_set(w.names,n,text_get(claims.names,map_get(claims.keys,ordered[pos])))
+    text_set(w.rows,n,value)
+    pos=end
+  }
+  w
+}
+
+// Apply the agreed changes, leaving out any path decided by the worker.
+fn joint(current:Bytes,w:Weighed,decided:WordMap)->Result[Bytes,Bytes] = {
+  let updates=buffer()
+  buf_append(updates,header())
+  let removed=word_map()
+  for i in 0..map_len(w.states) {
+    let path=map_key(w.states,i)
+    if map_get(w.states,path)==1 && !map_has(decided,path) {
+      let row=text_get(w.rows,i)
+      if row=="" then map_put(removed,path,1) else buf_append(updates,row)
+    }
+  }
+  assemble(current,buf_bytes(updates),removed)
+}
+
+fn parent(path:Bytes)->Bytes = {
+  let mut end=path.len
+  while end>=2 decreases end {
+    end=end-2
+    if path[end]==50 && path[end+1]==102 { return path[0..end] }
+  }
+  ""
+}
+
+// Every directory above a claim. The value is 1 if the current tree has it.
+fn directories(claims:Claims,current:Bytes)->WordMap = {
+  let dirs=word_map()
+  for i in 0..map_len(claims.keys) {
+    let key=map_key(claims.keys,i)
+    let mut up=parent(key[0..find_byte(key,0,32)])
+    while up!="" && !map_has(dirs,up) decreases up.len {
+      map_put(dirs,up,0)
+      up=parent(up)
+    }
+  }
+  let mut pos=header().len
+  while map_len(dirs)>0 && pos<current.len decreases current.len-pos {
+    let row=entry(current,pos)
+    if row.kind=="d" && map_has(dirs,row.path) { map_put(dirs,row.path,1) }
+    pos=row.next
+  }
+  dirs
+}
+
+fn contest(states:WordMap,path:Bytes)->Unit = {
+  if map_has(states,path) && map_get(states,path)==1 { map_put(states,path,2) }
+}
+
+// Does an agreed change remove this directory or put something else there?
+fn closes(w:Weighed,index:WordMap,path:Bytes)->Bool = {
+  if !map_has(index,path) || map_get(w.states,path)!=1 { return false }
+  let row=text_get(w.rows,map_get(index,path))
+  row=="" || row[0]!=100
+}
+
+fn reopen(w:Weighed,closing:WordMap,path:Bytes)->Bool = {
+  let mut up=parent(path)
+  let mut found=false
+  while up!="" decreases up.len {
+    if map_has(closing,up) {
+      contest(w.states,up)
+      found=true
+    }
+    up=parent(up)
+  }
+  found
+}
+
+// Two agreed changes can still disagree about a directory. One answer
+// removes it or turns it into a file. Another puts something inside, or
+// the current tree has an entry that the first answer never saw. Hand
+// both ends to the worker, including every directory above them.
+fn untangle(claims:Claims,w:Weighed,current:Bytes,dirs:WordMap)->Unit = {
+  let index=word_map()
+  // Decided before anything is contested, so path order cannot matter.
+  let closing=word_map()
+  for i in 0..map_len(w.states) { map_put(index,map_key(w.states,i),i) }
+  for i in 0..map_len(w.states) {
+    let path=map_key(w.states,i)
+    if closes(w,index,path) { map_put(closing,path,1) }
+  }
+  if map_len(closing)>0 {
+    for i in 0..map_len(claims.keys) {
+      let key=map_key(claims.keys,i)
+      let path=key[0..find_byte(key,0,32)]
+      if map_get(w.states,path)>0 && text_length(claims.after,i)>0 && reopen(w,closing,path) {
+        contest(w.states,path)
+      }
+    }
+    let mut pos=header().len
+    while pos<current.len decreases current.len-pos {
+      let row=entry(current,pos)
+      let gone=map_has(index,row.path) && map_get(w.states,row.path)==1 &&
+        text_length(w.rows,map_get(index,row.path))==0
+      if !gone && reopen(w,closing,row.path) { contest(w.states,row.path) }
+      pos=row.next
+    }
+  }
+  // Nothing goes inside a directory that is still undecided or missing.
+  // Parents come first, so this also covers everything below them.
+  for i in 0..map_len(w.states) {
+    let path=map_key(w.states,i)
+    let above=parent(path)
+    if above!="" && map_get(w.states,path)==1 && text_length(w.rows,i)>0 {
+      let ready=if map_has(index,above) && map_get(w.states,above)==1 then !closes(w,index,above)
+                else map_get(dirs,above)==1
+      if !ready { contest(w.states,path) }
+    }
+  }
+}
+
+// The runner, the finisher and the recovery inspector all compute this
+// from the same immutable records. Nothing here writes to a store.
+fn tabulate(store:Store,key base:Bytes,in names:Vec[Bytes],in raws:Vec[Bytes])->Result[Table,Bytes] = {
+  if names.len==0 || names.len>64 || names.len!=raws.len { return Err("expected 1 to 64 members") }
+  let current=layout(store,base)?
+  let claims=Claims(word_map(),strings(),strings(),strings())
+  let group=members()
+  let problem=buffer()
+  for i in 0..names.len {
+    let member=names[i]
+    let state=load(raws[i],member)?
+    if member==key || state.status!="passed" { return Err(join_bytes("expected a passing member, got ",member)) }
+    if names.len==1 && state.plan.base==base { return Err("one result prepared on these exact files has nothing to reconcile, replay it instead") }
+    add_member(group,member,raws[i][0..64])?
+    scratch {
+      match gather(store,claims,base,current,member,state) {
+        Ok => (),
+        Err(message) => { buf_append(problem,message) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(join_bytes(join_bytes(member,": "),buf_take_bytes(problem))) }
+  }
+  let live=word_map()
+  let w=weigh(claims,current,live)
+  for i in 0..names.len {
+    if !map_has(live,names[i]) { return Err(join_bytes("the current input already has every change from ",names[i])) }
+  }
+  let dirs=directories(claims,current)
+  untangle(claims,w,current,dirs)
+  let start=joint(current,w,word_map())?
+  Ok(Table(claims,w,current,dirs,start,Members(group.names,group.digests,digest(start)?)))
+}
+
+fn read_members(runs:Bytes,group:Members)->Result[Vec[Bytes],Bytes] = {
+  let mut raws=Vec[Bytes]()
+  for i in 0..map_len(group.names) {
+    let name=map_key(group.names,i)
+    let raw=invoke("yard-run","read",runs,name,"","")?
+    if raw.len<65 || raw[0..64]!=text_get(group.digests,i) {
+      return Err(join_bytes("member evidence changed for attempt ",name))
+    }
+    raws.push(raw)
+  }
+  Ok(move(raws))
+}
+
+fn member_names(group:Members)->Vec[Bytes] = {
+  let mut names=Vec[Bytes]()
+  for i in 0..map_len(group.names) { names.push(map_key(group.names,i)) }
+  move(names)
+}
+
+fn recorded(store:Store,runs:Bytes,p:Plan)->Result[Table,Bytes] = {
+  let raws=read_members(runs,p.group)?
+  let names=member_names(p.group)
+  tabulate(store,p.key,p.base,names,raws)
+}
+
+// The missing directories an addition would need are part of its grant.
+fn grant(t:Table,allowed:WordMap)->Result[WordMap,Bytes] = {
+  let unsettled=word_map()
+  for i in 0..map_len(t.weighed.states) {
+    let name=text_get(t.weighed.names,i)
+    if map_get(t.weighed.states,map_key(t.weighed.states,i))>0 {
+      map_put(unsettled,name,i)
+      if !map_has(allowed,name) { add_path(allowed,name)? }
+    }
+  }
+  for i in 0..map_len(t.claims.keys) {
+    let name=text_get(t.claims.names,i)
+    let path=encoded(name)
+    if text_length(t.claims.after,i)>0 && map_get(t.weighed.states,path)>0 {
+      let mut end=rfind_byte(name,name.len,47)
+      while end<name.len && end>0 decreases end {
+        let above=name[0..end]
+        if map_get(t.dirs,encoded(above))==1 { break }
+        if !map_has(allowed,above) { add_path(allowed,above)? }
+        // Taking the addition has to name its directory as well.
+        if !map_has(unsettled,above) { map_put(unsettled,above,map_len(unsettled)) }
+        let next=rfind_byte(above,above.len,47)
+        end=if next==above.len then 0 else next
+      }
+    }
+  }
+  Ok(unsettled)
+}
+
+fn padding(n:usize)->Bytes = {
+  let b=buffer()
+  for i in 0..n { buf_push(b,46) }
+  buf_take_bytes(b)
+}
+
+// The grant covers every contribution still in play. The runner can add
+// paths for new work. The plan already holds its checks, inputs and goal.
+pub fn assign(store:Store,runs:Bytes,p:Plan,in requested:Vec[Bytes])->Result[State,Bytes] = {
+  let names=sorted(requested)
+  let mut raws=Vec[Bytes]()
+  for i in 0..names.len {
+    if i>0 && names[i-1]==names[i] { return Err("duplicate member attempt") }
+    raws.push(invoke("yard-run","read",runs,names[i],"","")?)
+  }
+  verify(store,p.base)?
+  let t=tabulate(store,p.key,p.base,names,raws)?
+  let unsettled=grant(t,p.allowed)?
+  let plan=Plan(p.key,p.job,p.base,"","","reconcile",false,p.allowed,p.checks,p.pins,p.inputs,t.group,p.goal)
+  let state=working(plan,"","")
+  fits(state)?
+  // Every contribution appears again in the answer. Refuse a task whose
+  // result could never be recorded, before anyone works on it.
+  let answer=Answer("ready",padding(4096),word_map(),unsettled,word_map())
+  fits(State(plan,p.base,"",answer,"checking",p.base,strings()))?
+  // Installation checks the directories, links and content of the tree.
+  if install(store,t.start)?!=t.group.start { return Err("unexpected starting tree") }
+  Ok(state)
+}
+
+fn declare(paths declared:WordMap)->Unit = {
+  for i in 0..map_len(paths) { map_put(declared,encoded(map_key(paths,i)),1) }
+}
+
+fn copied(paths:WordMap)->WordMap = {
+  let result=word_map()
+  for i in 0..map_len(paths) { map_put(result,map_key(paths,i),i) }
+  result
+}
+
+// The complete answer and the tree beneath the files read from the
+// workspace. An agreed change stays in unless the worker overrides it.
+pub type Settled = {answer:Answer,ground:Bytes,accepted:WordMap}
+
+// A repeated request must still mean the frozen result. Compare what it
+// accepts without naming, since the record only holds the full answer.
+pub fn repeats(store:Store,whole:Settled,candidate:Bytes)->Result[Bool,Bytes] = {
+  if map_len(whole.accepted)==0 || candidate=="" { return Ok(true) }
+  let result=layout(store,candidate)?
+  let mut a=header().len
+  let mut b=a
+  for i in 0..map_len(whole.accepted) {
+    let path=map_key(whole.accepted,i)
+    a=seek(whole.ground,a,path)
+    b=seek(result,b,path)
+    if line(whole.ground,a,path)!=line(result,b,path) { return Ok(false) }
+  }
+  Ok(true)
+}
+
+pub fn settle(store:Store,runs:Bytes,p:Plan,a:Answer)->Result[Settled,Bytes] = {
+  let t=recorded(store,runs,p)?
+  if t.group.start!=p.group.start { return Err("starting tree differs from its contributors") }
+  let states=t.weighed.states
+  let decided=word_map()
+  declare(a.outputs,decided)
+  declare(a.deletions,decided)
+  declare(a.kept,decided)
+  for i in 0..map_len(a.kept) {
+    let path=encoded(map_key(a.kept,i))
+    if !map_has(states,path) || map_get(states,path)==0 {
+      return Err(join_bytes("keep applies to a contributed change, path_hex=",path))
+    }
+  }
+  let outputs=copied(a.outputs)
+  let deletions=copied(a.deletions)
+  let accepted=word_map()
+  let open=buffer()
+  for i in 0..map_len(states) {
+    let path=map_key(states,i)
+    let state=map_get(states,path)
+    if state>0 && !map_has(decided,path) {
+      let name=text_get(t.weighed.names,i)
+      if state==1 { map_put(accepted,path,1) }
+      if state==2 then {
+        buf_append(open,if buf_size(open)==0 then "contested paths need --output, --delete or --keep, path_hex=" else ",")
+        buf_append(open,path)
+      } else if text_length(t.weighed.rows,i)==0 then map_put(deletions,name,map_len(deletions))
+      else map_put(outputs,name,map_len(outputs))
+    }
+  }
+  if buf_size(open)>0 { return Err(buf_take_bytes(open)) }
+  let full=Answer(a.kind,a.note,outputs,deletions,a.kept)
+  selected(p,full)?
+  Ok(Settled(full,joint(t.current,t.weighed,decided)?,accepted))
+}
+
+// Repeat the whole computation on recovered records. An unfinished task
+// still has to start from the tree its contributors produce.
+pub fn audit(store:Store,claimed:State,in raws:Vec[Bytes])->Result[Unit,Bytes] = {
+  let p=claimed.plan
+  let a=claimed.answer
+  let names=member_names(p.group)
+  let t=tabulate(store,p.key,p.base,names,raws)?
+  if t.group.start!=p.group.start { return Err("starting tree differs from its contributors") }
+  for i in 0..map_len(t.weighed.states) {
+    if map_get(t.weighed.states,map_key(t.weighed.states,i))>0 {
+      let name=text_get(t.weighed.names,i)
+      if !map_has(p.allowed,name) { return Err("contribution outside the grant") }
+      if claimed.candidate!="" && !map_has(a.outputs,name) && !map_has(a.deletions,name) && !map_has(a.kept,name) {
+        return Err("contribution without an outcome")
+      }
+    }
+  }
+  if claimed.candidate!="" {
+    let d=changes(t.current,layout(store,claimed.candidate)?,a)?
+    for i in 0..map_len(a.kept) {
+      let name=map_key(a.kept,i)
+      let path=encoded(name)
+      if map_has(d.names,name) { return Err("a kept path changed") }
+      if !map_has(t.weighed.states,path) || map_get(t.weighed.states,path)==0 {
+        return Err("kept path without a contribution")
+      }
+    }
+  }
+  Ok()
+}
+
+fn side(dst:Buffer,name row:Bytes)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_push(dst,58)
+  describe(dst,entry(row,0))
+}
+
+// Report what happened to each contribution by comparing stored bytes.
+// The worker's explanation is in its note and never changes this table.
+fn outcome(dst:Buffer,result here:Bytes,takers:Buffer)->Unit = {
+  side(dst,"result",result)
+  buf_append(dst,",\"outcome\":")
+  let from=buf_take_bytes(takers)
+  quote(dst,if result==here then "kept" else if from!="" then "taken" else "reworked")
+  buf_append(dst,",\"from\":[")
+  buf_append(dst,from)
+  buf_push(dst,93)
+}
+
+fn describe_path(dst:Buffer,t:Table,in ordered:Vec[Bytes],pos end:usize,here result:Bytes,done:Bool)->Unit = {
+  let split=find_byte(ordered[pos],0,32)
+  let path=ordered[pos][0..split]
+  let state=map_get(t.weighed.states,path)
+  buf_append(dst,"{\"path_hex\":")
+  quote(dst,path)
+  buf_append(dst,",\"state\":")
+  quote(dst,if state==0 then "present" else if state==1 then "agreed" else "contested")
+  side(dst,"current",here)
+  buf_append(dst,",\"contributions\":[")
+  let takers=buffer()
+  for i in pos..end {
+    let member=ordered[i][split+1..ordered[i].len]
+    let k=map_get(t.claims.keys,ordered[i])
+    let after=text_get(t.claims.after,k)
+    if i>pos { buf_push(dst,44) }
+    buf_append(dst,"{\"attempt\":")
+    quote(dst,member)
+    side(dst,"before",text_get(t.claims.before,k))
+    side(dst,"after",after)
+    buf_push(dst,125)
+    if after==result {
+      if buf_size(takers)>0 { buf_push(takers,44) }
+      quote(takers,member)
+    }
+  }
+  buf_push(dst,93)
+  if done then outcome(dst,result,here,takers) else buf_append(dst,",\"outcome\":null")
+  buf_push(dst,125)
+}
+
+pub fn contributions(store:Store,runs key:Bytes)->Result[Bytes,Bytes] = {
+  let raw=invoke("yard-run","read",runs,key,"","")?
+  let state=load(raw,key)?
+  let p=state.plan
+  if map_len(p.group.names)==0 { return Err("attempt has no contributing results") }
+  let t=recorded(store,runs,p)?
+  if p.group.start!="" && t.group.start!=p.group.start { return Err("starting tree differs from its contributors") }
+  let done=state.candidate!=""
+  let result=if done then layout(store,state.candidate)? else header()
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"contributions.v1\",\"attempt\":")
+  quote(dst,key)
+  buf_append(dst,",\"evidence\":")
+  quote(dst,raw[0..64])
+  buf_append(dst,",\"base\":")
+  quote(dst,p.base)
+  buf_append(dst,",\"start\":")
+  optional(dst,p.group.start)
+  buf_append(dst,",\"candidate\":")
+  optional(dst,state.candidate)
+  member_fields(dst,p.group)
+  buf_append(dst,",\"paths\":[")
+  let mut pairs=Vec[Bytes]()
+  for i in 0..map_len(t.claims.keys) { pairs.push(map_key(t.claims.keys,i)) }
+  let ordered=sorted(pairs)
+  let mut pos=0
+  let mut a=header().len
+  let mut b=a
+  while pos<ordered.len decreases ordered.len-pos {
+    let path=ordered[pos][0..find_byte(ordered[pos],0,32)]
+    let end=run_end(ordered,pos)
+    a=seek(t.current,a,path)
+    b=seek(result,b,path)
+    if pos>0 { buf_push(dst,44) }
+    describe_path(dst,t,ordered,pos,end,line(t.current,a,path),line(result,b,path),done)
+    pos=end
+  }
+  buf_append(dst,"],\"extra\":[")
+  // New work outside every contribution, allowed by an explicit grant.
+  if done {
+    let d=changes(t.current,result,state.answer)?
+    let mut first=true
+    for i in 0..map_len(d.names) {
+      let path=encoded(map_key(d.names,i))
+      if !map_has(t.weighed.states,path) {
+        if !first { buf_push(dst,44) }
+        first=false
+        buf_append(dst,"{\"path_hex\":")
+        quote(dst,path)
+        side(dst,"before",text_get(d.before,i))
+        side(dst,"after",text_get(d.after,i))
+        buf_push(dst,125)
+      }
+    }
+  }
+  buf_append(dst,"]}\n")
+  Ok(buf_take_bytes(dst))
+}

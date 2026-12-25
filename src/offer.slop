@@ -184,7 +184,7 @@ fn apply(store:Store,key job base data note:Bytes)->Result[State,Bytes] = {
   let after=assemble(local_tree,buf_bytes(updates),removed)?
   let expected=digest(after)?
   let plan=Plan(key,job,base,"","","proposal",false,names,word_map(),strings(),inputs(),members(),"")
-  let answer=Answer("ready",note,outputs,deletions)
+  let answer=Answer("ready",note,outputs,deletions,word_map())
   let proposal=State(plan,"","",answer,"unverified",expected,strings())
   fits(proposal)?
   for i in 0..changes.len {

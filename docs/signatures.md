@@ -142,8 +142,11 @@ ID from stored changes and checks the signature against current policy.
 This works after removing the delivery files or restoring a backup.
 The helper also verifies the origin before checking, rechecking,
 replaying or adopting an incoming result. This includes signed results
-used in [combined proposals](combination.md). Local undo remains available
-when a signer loses authorization. Existing history stays unchanged.
+used in [combined proposals](combination.md) and
+[reconciliations](reconciliation.md), which verify them again before
+running any check. Local undo remains available
+when a signer loses authorization. Undoing that undo would bring their
+files back, so it needs the signer again. Existing history stays unchanged.
 
 The project profile and trust files are external to the backup. Keep
 them separately. Inspection, ordinary review and recovery of stored

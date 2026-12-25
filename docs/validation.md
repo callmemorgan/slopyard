@@ -67,6 +67,39 @@ transport could be tested independently of the JavaScript build.
   eight changed documents on each side. Their bytes and modes matched
   the complete source trees.
 
+## Competing results
+
+Three agents got different goals for one small sign-in package. One
+moved its global state into a class, one added API keys and one corrected
+when a session ends. Each passed the project's checks and all three
+rewrote the same file. The runner tried two routes to one result.
+
+| Route | Outcome |
+| --- | --- |
+| Reconcile all three together | Passed on the first answer. |
+| Adopt the class, then reconcile the other two as older results | The first assignment could not be finished. Its grant left out two files the adopted result had added. A second assignment named them and passed on its first answer. |
+
+A separate grader wrote 128 checks from the three goals without showing
+them to the workers. Both outcomes passed all of them. No single result
+met more than its own goal. The grader also recomputed the account of
+whose change was taken, kept out or rewritten, and it was exact in both.
+
+A line merge with default Git settings left six conflicts between the
+three. The keys and
+the session fix alone merged with none, and that merge passed all 32
+project tests. It also let an API key outlive its promised lifetime,
+which was the fault the session fix had been asked to remove.
+
+The helper now grants the files of an adoption that overtook an older
+result. Repeating the refused assignment on a copy of that runner
+included both missing files. The grader also found a fault in the second
+outcome that no check had caught. Removing expired keys changed a
+collection while reading it.
+
+This was one synthetic project with one resolver on each route. Every
+worker was an agent. It says little about larger conflicts or weaker
+checks.
+
 ## Local storage observations
 
 One initial incremental transfer on local Btrfs involved 39,539 objects

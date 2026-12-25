@@ -19,24 +19,23 @@ fn paths(selected:WordMap)->WordMap = {
   index
 }
 
-fn take(all:Changes,owner path row:Bytes,index names:WordMap)->Result[Unit,Bytes] = {
+// The entries an answer really changed, in path order. Each side is an
+// exact manifest line. Absence is the empty byte string.
+pub type Delta = {names:WordMap,before:Strings,after:Strings}
+
+fn take(d:Delta,path before after:Bytes,index names:WordMap)->Result[Unit,Bytes] = {
   if !map_has(index,path) { return Err("member changed a path outside its declared result") }
-  let name=map_key(names,map_get(index,path))
-  if map_has(all.names,name) {
-    let first=text_get(all.owners,map_get(all.names,name))
-    let pair=join_bytes(join_bytes(first," and "),owner)
-    return Err(join_bytes(join_bytes("overlapping changes from ",pair),join_bytes(", path_hex=",path)))
-  }
-  let n=map_len(all.names)
-  map_put(all.names,name,n)
-  text_set(all.rows,n,row)
-  text_set(all.owners,n,owner)
+  let n=map_len(d.names)
+  map_put(d.names,map_key(names,map_get(index,path)),n)
+  text_set(d.before,n,before)
+  text_set(d.after,n,after)
   Ok()
 }
 
 // Compare complete verified trees. A missing parent or an unselected
 // change cannot be hidden behind a shorter declaration of outputs.
-fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
+pub fn changes(before after:Bytes,a:Answer)->Result[Delta,Bytes] = {
+  let d=Delta(word_map(),strings(),strings())
   let outs=paths(a.outputs)
   let dels=paths(a.deletions)
   let mut removed=0
@@ -48,23 +47,38 @@ fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
     let order=if i==before.len then 2 else if j==after.len then 0
               else compare_bytes(left.path,right.path)
     if order==0 then {
-      take(all,key,left.path,"",dels,a.deletions)?
+      take(d,left.path,before[i..left.next],"",dels,a.deletions)?
       removed=removed+1
     } else if order==2 || left.kind!=right.kind || left.id!=right.id {
-      take(all,key,right.path,after[j..right.next],outs,a.outputs)?
+      take(d,right.path,if order==2 then "" else before[i..left.next],after[j..right.next],outs,a.outputs)?
     }
     if order!=2 { i=left.next }
     if order!=0 { j=right.next }
   }
   if removed!=map_len(dels) { return Err("member deletion does not match the base") }
+  Ok(d)
+}
+
+fn collect(all:Changes,before after key:Bytes,a:Answer)->Result[Unit,Bytes] = {
+  let d=changes(before,after,a)?
+  for i in 0..map_len(d.names) {
+    let name=map_key(d.names,i)
+    if map_has(all.names,name) {
+      let first=text_get(all.owners,map_get(all.names,name))
+      let pair=join_bytes(join_bytes(first," and "),key)
+      return Err(join_bytes(join_bytes("overlapping changes from ",pair),join_bytes(", path_hex=",encoded(name))))
+    }
+    let n=map_len(all.names)
+    map_put(all.names,name,n)
+    text_set(all.rows,n,text_get(d.after,i))
+    text_set(all.owners,n,key)
+  }
   Ok()
 }
 
 // A live query can report declarations which turned out to be no-ops.
 pub fn changed_paths(store:Store,before:Bytes,state:State)->Result[WordMap,Bytes] = {
-  let all=Changes(word_map(),strings(),strings())
-  collect(all,before,layout(store,state.candidate)?,state.plan.key,state.answer)?
-  Ok(all.names)
+  Ok(changes(before,layout(store,state.candidate)?,state.answer)?.names)
 }
 
 pub type Product = {state:State,manifest:Bytes}
@@ -117,7 +131,7 @@ pub fn reconstruct(store:Store,key job base:Bytes,in names:Vec[Bytes],in records
   }
   let manifest=assemble(before,buf_bytes(updates),removed)?
   let plan=Plan(key,job,base,"","","combine",false,allowed,word_map(),strings(),inputs(),group,"")
-  let answer=Answer("ready","",outputs,deletions)
+  let answer=Answer("ready","",outputs,deletions,word_map())
   let state=State(plan,"","",answer,"unverified",digest(manifest)?,strings())
   fits(state)?
   Ok(Product(state,manifest))

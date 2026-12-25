@@ -12,7 +12,7 @@ pub type Contents = {snapshots:WordMap,blobs:WordMap,bytes:usize,loose:usize,unr
 
 pub type Record = {key:Bytes,raw:Bytes,digest:Bytes,base:Bytes,status:Bytes,
                    parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes,details:Bytes,
-                   combined:Bool}
+                   derived:Bytes}
 
 pub type Inventory = {
   generation:Bytes,head:Bytes,selected:Bytes,decisions:usize,

@@ -40,7 +40,10 @@ cat "$lab/preview"
 ```
 
 The response contains a proposed `candidate` ID and a list of
-changes with the exact before and after descriptors. Inspect the
+changes with the exact before and after descriptors. `not_selected`
+names `other`, a granted file that was edited but will stay behind. The
+helper does not list `scratch`, because nobody granted it. The value is
+null if the workspace cannot be compared as a whole. Inspect the
 selected files. Only after review, guard the submission with that ID.
 
 ```sh

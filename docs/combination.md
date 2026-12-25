@@ -8,7 +8,8 @@ checks. Together they can exceed the total time budget.
 attempts on the same base**. It leaves the current decision alone.
 The runner can review the assembled tree, run fresh checks on it and
 choose the whole result in a single decision. A failed combination
-leaves all original candidates available.
+leaves all original candidates available. When results changed the same
+path, or only work with further edits, [reconcile them](reconciliation.md).
 
 ## Try it with two workers
 
@@ -104,7 +105,8 @@ yard adopt STORE RUNS NEW EXPECTED_DECISION
   nothing. A member with no actual changes is refused.
 - Only declared changes contribute. A path changed by two members
   is a conflict, even if the replacements match. The error names
-  both attempts and the hex path. No implicit directory grants or
+  both attempts and the hex path. A [reconciliation](reconciliation.md)
+  can settle it. No implicit directory grants or
   line merges are involved. The complete tree must be valid, including
   directory ancestry and link targets.
 - The result has `derivation=combine`, no workspace, no checks and

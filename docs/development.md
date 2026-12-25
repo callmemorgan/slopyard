@@ -143,7 +143,9 @@ the changed paths of passing candidates.
 Before selecting a winner, `./dev combine NAME A B` can propose the
 disjoint changes from several passed tasks on the current decision.
 Review the group and check the candidate under a new name. See
-[combining results](combination.md).
+[combining results](combination.md). If they changed the same paths, or an
+older result conflicts with a later decision, `./dev reconcile NAME A B`
+opens a workspace for [settling them](reconciliation.md).
 
 If two tasks started together and one has been adopted, the other still
 has its original decision ID. Run `./dev replay NEW PREVIOUS` to try the

@@ -2,13 +2,15 @@
 // The status file and checkpoint store are outside every editable tree.
 use history.{valid_id}
 use receipt.{valid_alias,valid_operation}
-use projection.{valid_path}
+use projection.{valid_path,encoded}
 use host.{invoke}
 use inputs.{Inputs,inputs,add_input,same_inputs,require_inputs}
 
-pub type Members = {names:WordMap,digests:Strings}
+// A reconciliation also names the tree its worker started from. It holds
+// the changes on which the members agree.
+pub type Members = {names:WordMap,digests:Strings,start:Bytes}
 
-pub fn members()->Members = Members(word_map(),strings())
+pub fn members()->Members = Members(word_map(),strings(),"")
 
 pub fn add_member(group:Members,name id:Bytes)->Result[Unit,Bytes] = {
   let n=map_len(group.names)
@@ -23,12 +25,13 @@ pub fn add_member(group:Members,name id:Bytes)->Result[Unit,Bytes] = {
 
 pub type Plan = {key:Bytes,job:Bytes,base:Bytes,parent:Bytes,origin:Bytes,derived:Bytes,fixed:Bool,
                  allowed:WordMap,checks:WordMap,pins:Strings,inputs:Inputs,group:Members,goal:Bytes}
-pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap}
+// A reconciliation can also keep the current entry at a contributed path.
+pub type Answer = {kind:Bytes,note:Bytes,outputs:WordMap,deletions:WordMap,kept:WordMap}
 pub type State = {plan:Plan,checkpoint:Bytes,recovery_note:Bytes,answer:Answer,status:Bytes,
                   candidate:Bytes,results:Strings}
 
 pub fn working(plan:Plan,checkpoint note:Bytes)->State =
-  State(plan,checkpoint,note,Answer("working",note,word_map(),word_map()),"working","",strings())
+  State(plan,checkpoint,note,Answer("working",note,word_map(),word_map(),word_map()),"working","",strings())
 
 pub fn terminal(state:State)->Bool =
   state.status!="preparing" && state.status!="working" && state.status!="checking"
@@ -50,12 +53,17 @@ pub fn selected(plan:Plan,answer:Answer)->Result[Unit,Bytes] = {
   let removed=answer.deletions
   if map_len(outputs)+map_len(removed)==0 { return Err("ready needs explicit outputs or deletions") }
   for i in 0..map_len(outputs) {
-    if !map_has(plan.allowed,map_key(outputs,i)) { return Err("output outside grant") }
+    if !map_has(plan.allowed,map_key(outputs,i)) { return Err(join_bytes("output outside grant, path_hex=",encoded(map_key(outputs,i)))) }
   }
   for i in 0..map_len(removed) {
     let path=map_key(removed,i)
-    if !map_has(plan.allowed,path) { return Err("deletion outside grant") }
+    if !map_has(plan.allowed,path) { return Err(join_bytes("deletion outside grant, path_hex=",encoded(path))) }
     if map_has(outputs,path) { return Err("cannot both output and delete a path") }
+  }
+  for i in 0..map_len(answer.kept) {
+    let path=map_key(answer.kept,i)
+    if !map_has(plan.allowed,path) { return Err(join_bytes("kept path outside grant, path_hex=",encoded(path))) }
+    if map_has(outputs,path) || map_has(removed,path) { return Err("cannot both change and keep a path") }
   }
   if plan.fixed && (map_len(removed)!=0 || map_len(outputs)!=map_len(plan.allowed)) {
     return Err("fixed outputs must match the whole grant")
@@ -105,6 +113,7 @@ fn request(dst:Buffer,a:Answer)->Unit = {
   field(dst,a.note)
   paths(dst,"output",a.outputs)
   paths(dst,"delete",a.deletions)
+  paths(dst,"keep",a.kept)
 }
 
 pub fn same_paths(a b:WordMap)->Bool = {
@@ -115,7 +124,7 @@ pub fn same_paths(a b:WordMap)->Bool = {
 
 pub fn same_answer(a b:Answer)->Bool =
   a.kind==b.kind && a.note==b.note &&
-  same_paths(a.outputs,b.outputs) && same_paths(a.deletions,b.deletions)
+  same_paths(a.outputs,b.outputs) && same_paths(a.deletions,b.deletions) && same_paths(a.kept,b.kept)
 
 fn payload(state:State)->Bytes = {
   let dst=buffer()
@@ -128,6 +137,10 @@ fn payload(state:State)->Bytes = {
   field(dst,state.recovery_note)
   request(dst,state.answer)
   paths(dst,"allow",p.allowed)
+  if p.group.start!="" {
+    field(dst,"start")
+    field(dst,p.group.start)
+  }
   if p.goal!="" {
     field(dst,"goal")
     field(dst,p.goal)
@@ -158,15 +171,19 @@ fn checksum(data:Bytes)->Result[Bytes,Bytes] = {
   Ok(reply)
 }
 
+pub fn same_group(a b:Members)->Bool = {
+  if map_len(a.names)!=map_len(b.names) || a.start!=b.start { return false }
+  for i in 0..map_len(a.names) {
+    if map_key(a.names,i)!=map_key(b.names,i) || text_get(a.digests,i)!=text_get(b.digests,i) { return false }
+  }
+  true
+}
+
 pub fn same_plan(a b:Plan)->Bool = {
   if a.key!=b.key || a.job!=b.job || a.goal!=b.goal || a.base!=b.base || a.parent!=b.parent ||
      a.origin!=b.origin || a.derived!=b.derived || a.fixed!=b.fixed || !same_paths(a.allowed,b.allowed) ||
      map_len(a.checks)!=map_len(b.checks) || !same_inputs(a.inputs,b.inputs,true) ||
-     map_len(a.group.names)!=map_len(b.group.names) { return false }
-  for i in 0..map_len(a.group.names) {
-    if map_key(a.group.names,i)!=map_key(b.group.names,i) ||
-       text_get(a.group.digests,i)!=text_get(b.group.digests,i) { return false }
-  }
+     !same_group(a.group,b.group) { return false }
   // Check order is meaningful, declaration order of outputs is not.
   for i in 0..map_len(a.checks) {
     if map_key(a.checks,i)!=map_key(b.checks,i) || text_get(a.pins,i)!=text_get(b.pins,i) {
@@ -214,7 +231,12 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
   }
   if parts.len<13 { return Err("truncated attempt header") }
   let derived=parts[0]=="yard-derived-v1"
-  if derived then {
+  // A worker edits a reconciliation like any other task. Its resumed
+  // replacements keep the contributors.
+  let shared=derived && parts[5]=="reconcile"
+  if shared then {
+    if parts[4]==key || (parts[4]=="")!=(parts[9]=="") { return Err("invalid reconciliation") }
+  } else if derived then {
     if parts[6]!="" || parts[9]!="" || parts[11]!="ready" { return Err("invalid derived attempt") }
     if parts[5]=="proposal" || parts[5]=="combine" then {
       if parts[4]!="" || parts[7]!="unverified" { return Err("invalid proposal") }
@@ -237,9 +259,10 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
   }
   let plan=Plan(key,parts[2],parts[3],parts[4],parts[9],if derived then parts[5] else "",
                 parts[5]=="fixed",word_map(),word_map(),strings(),inputs(),members(),"")
-  let answer=Answer(parts[11],parts[12],word_map(),word_map())
+  let answer=Answer(parts[11],parts[12],word_map(),word_map(),word_map())
   let results=strings()
   let mut goal=""
+  let mut start=""
   let mut i=13
   while i<parts.len decreases parts.len-i {
     if parts.len-i<2 { return Err("truncated attempt option") }
@@ -247,7 +270,7 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     let path=parts[i+1]
     i=i+2
     if tag=="member" then {
-      if plan.derived!="combine" || i>=parts.len || path==key { return Err("invalid member in attempt") }
+      if (plan.derived!="combine" && !shared) || i>=parts.len || path==key { return Err("invalid member in attempt") }
       add_member(plan.group,path,parts[i])?
       i=i+1
     } else if tag=="input" then {
@@ -268,6 +291,9 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
       text_set(plan.pins,j,parts[i])
       text_set(results,j,value)
       i=i+2
+    } else if tag=="start" then {
+      if !shared || start!="" || !valid_id(path) { return Err("invalid starting tree in attempt") }
+      start=path
     } else if tag=="goal" then {
       if goal!="" || plan.derived=="proposal" || plan.derived=="combine" || !valid_goal(path) {
         return Err("invalid goal in attempt")
@@ -276,21 +302,30 @@ fn parse(data:Bytes,key:Bytes)->Result[State,Bytes] = {
     } else if tag=="allow" then add_path(plan.allowed,path)?
     else if tag=="output" then add_path(answer.outputs,path)?
     else if tag=="delete" then add_path(answer.deletions,path)?
+    else if tag=="keep" then {
+      // Only a reconciliation, or a recheck of one, can keep an entry.
+      if !shared && (derived || parts[4]=="" || parts[9]!="") { return Err("invalid kept path in attempt") }
+      add_path(answer.kept,path)?
+    }
     else { return Err("unexpected attempt field") }
   }
   if plan.derived=="combine" && (map_len(plan.group.names)<2 || answer.note!="" || parts[10]!="") {
     return Err("invalid combined proposal")
   }
   if map_len(plan.inputs.names)>0 && map_len(plan.checks)==0 { return Err("inputs require checks") }
-  // The collections above are shared. Only the goal is still missing.
+  if shared && (map_len(plan.group.names)==0 || start=="" || (answer.kind=="ready" && answer.note=="")) {
+    return Err("incomplete reconciliation")
+  }
+  // The collections above are shared. Only the scalar options are missing.
   let whole=Plan(key,plan.job,plan.base,plan.parent,plan.origin,plan.derived,plan.fixed,
-                 plan.allowed,plan.checks,plan.pins,plan.inputs,plan.group,goal)
+                 plan.allowed,plan.checks,plan.pins,plan.inputs,
+                 Members(plan.group.names,plan.group.digests,start),goal)
   let state=State(whole,parts[6],parts[10],answer,parts[7],parts[8],results)
   if state.answer.kind=="ready" then {
     selected(plan,answer)?
     if state.candidate=="" || state.status!=verdict(plan,results) { return Err("invalid verdict") }
   } else {
-    if state.candidate!="" || map_len(answer.outputs)+map_len(answer.deletions)!=0 ||
+    if state.candidate!="" || map_len(answer.outputs)+map_len(answer.deletions)+map_len(answer.kept)!=0 ||
        (state.status=="preparing" && answer.kind!="working") ||
        (answer.kind=="partial" && state.checkpoint=="") ||
        (state.status!="preparing" && state.status!=answer.kind) ||

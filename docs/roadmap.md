@@ -18,7 +18,7 @@ Those questions guide the order below.
 | --- | --- |
 | Start from ordinary files | [Folder projects](yard-first.md) and independent [workspaces](milestone-2.md). Git is optional. |
 | Keep the intended change | [Preview](preview.md), guard the exact result, [check the tools](evidence.md) and explicitly [adopt](adoption.md). Scratch stays outside the result. |
-| Coordinate concurrent work | [See conflicting paths](queue.md), [combine passing results](combination.md) and check the whole proposal. [Replay and undo](composition.md) produce new evidence. |
+| Coordinate concurrent work | [See conflicting paths](queue.md), [combine passing results](combination.md) and check the whole proposal. [Reconcile](reconciliation.md) the ones that conflict. [Replay and undo](composition.md) produce new evidence. |
 | Move between installations | [Offer selected changes](offers.md) with optional [signer policy](signatures.md). The recipient reviews the local candidate before execution. |
 | Recover a lost machine | [Inspect](inspection.md), make an [incremental backup](incremental.md), [pack updates](pack.md), [restore](recovery.md) or [rescue selected paths](extraction.md). |
 | Separate private material | [Encrypt selected configuration](private.md) in an independent vault. [Change recipients or export one version](rotation.md) without adding secrets to the public tree. |
@@ -67,15 +67,20 @@ single object. Keep reclamation disabled until those tests pass.
 
 ## 3. Resolve competing results
 
-Use the actual overlaps reported by the queue. Let a resolver receive
-the shared base, selected competing entries and the original evidence.
-Check its result against the exact current decision. Preserve which
-answers contributed and which paths required new work.
+[Reconciliation](reconciliation.md) gives a worker the current input, the
+competing entries, each result's goal and its evidence. It accounts for
+every contribution and checks the outcome against the exact decision.
+[Tests](../tests/reconcile.py) cover a file versus a directory, a changed
+link target, removal versus an edit, identical results, a joint failure
+on different paths and results from an older decision. They also compare
+the account with a separate model on random trees.
 
-Acceptance cases include a file versus a directory, a changed link
-target, removal versus an edit, identical results from different workers
-and a change that breaks a joint check despite touching a different path.
-A later decision must invalidate a stale selection even if bytes recur.
+In a [first trial](validation.md#competing-results) two resolvers settled
+three competing changes to one synthetic package. Next, use it on real
+conflicts and record how often the resolver's first answer survives
+review. Yard cannot tell whether a passing outcome kept every goal. Find
+out which failures the project's checks miss before letting a resolver
+run unattended.
 
 ## Deliberate limits
 

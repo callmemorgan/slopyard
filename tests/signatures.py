@@ -185,6 +185,54 @@ class Signed(ProjectCase):
         self.assertEqual(self.peer("current")["id"], self.original["id"])
         self.assertTrue(self.peer("inspect")["complete"])
 
+    def test_a_revoked_signer_cannot_run_through_a_reconciliation(self):
+        self.send()
+        self.check.write_text('#!/bin/sh\nset -eu\ntest -s value\necho ran >> "$WITNESS"\n')
+        imported = self.peer(*self.delivery)
+        self.peer("check", "accepted", "inbox", "--trust", imported["candidate"])
+        self.peer("start", "own", "value")
+        (self.incoming / "own/work/value").write_text("own\n")
+        self.peer("finish", "own")
+        self.peer("reconcile", "merge", "own", "accepted")
+        self.peer("reconcile", "open", "own", "accepted")
+        self.peer("checkpoint", "open")
+        answer = ("ready", "--output", "value", "--note", "both")
+        self.peer("finish", "merge", *answer)
+        self.witness.unlink()
+        self.revoked.write_bytes(self.public.read_bytes())
+        # The signer's file is already in the workspace. Nothing may run it.
+        for args in (("finish", "open", *answer), ("resume", "next", "open"), ("recheck", "next", "merge"),
+                     ("replay", "next", "merge"), ("reconcile", "next", "own", "accepted"), ("adopt", "merge")):
+            with self.subTest(args=args):
+                self.peer(*args, fail=True)
+        self.assertFalse(self.witness.exists())
+        self.assertFalse((self.incoming / "next").exists())
+        self.assertEqual(self.peer("status", "open")["status"], "working")
+        # Closing without running anything still works.
+        self.assertEqual(self.peer("finish", "open", "infeasible", "--note", "revoked")["status"], "infeasible")
+        self.revoked.write_bytes(b"")
+        self.peer("adopt", "merge")
+        self.assertTrue(self.peer("inspect")["complete"])
+
+    def test_undoing_an_undo_needs_the_signer_again(self):
+        self.send()
+        self.check.write_text('#!/bin/sh\nset -eu\ntest -s value\necho ran >> "$WITNESS"\n')
+        imported = self.peer(*self.delivery)
+        self.peer("check", "accepted", "inbox", "--trust", imported["candidate"])
+        self.peer("adopt", "accepted")
+        self.revoked.write_bytes(self.public.read_bytes())
+        self.peer("undo", "removed", "accepted")
+        self.peer("adopt", "removed")
+        self.witness.unlink()
+        # This would run and return the files their signer lost the right to send.
+        self.peer("undo", "returned", "removed", fail=True)
+        self.assertFalse(self.witness.exists())
+        self.assertFalse((self.incoming / "returned").exists())
+        self.revoked.write_bytes(b"")
+        self.assertEqual(self.peer("undo", "returned", "removed")["candidate"], imported["candidate"])
+        self.revoked.write_bytes(self.public.read_bytes())
+        self.peer("adopt", "returned", fail=True)
+
     def test_no_automatic_signing_no_overwrite_and_no_key_in_source(self):
         self.assertFalse(self.sig.exists())
         self.dev(*self.sign[:-1], "0"*64, fail=True)

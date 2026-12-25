@@ -21,6 +21,7 @@ if PACKAGED:
 STORE = ROOT / ".yard"
 RUNS = ROOT / ".yard-runs"
 RESTORED = None
+WIDEST_GRANT = 8192  # bytes added to an attempt record, which holds 64 KiB
 PROJECT = None
 GIT_OPS = ("seed", "github", "patch", "verify-mirror")
 CHECKS = [ROOT / "tests" / ("check-" + name) for name in ("snapshots", "agents")]
@@ -50,7 +51,7 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 ./dev start NAME --allow PATH [--allow PATH ...]
 ./dev start NAME --goal TEXT PATH...      # what the worker was asked to do
 ./dev checkpoint NAME [--note TEXT]
-./dev preview NAME [--output PATH | --delete PATH]...
+./dev preview NAME [--output PATH | --delete PATH | --keep PATH]...
 ./dev finish NAME [ready [--expect SNAPSHOT] --output PATH ... | partial | interrupted | report | infeasible]
 ./dev finish NAME --expect SNAPSHOT         # guard fixed outputs
 ./dev status | retry | clean NAME
@@ -59,6 +60,9 @@ USAGE = """./dev doctor PARENT [--expect RUNNER_ID]
 ./dev recheck NEW PREVIOUS --refresh-inputs
 ./dev replay | undo NEW PREVIOUS
 ./dev combine NAME MEMBER MEMBER ...       # one unverified proposal
+./dev reconcile NAME MEMBER... [--goal TEXT] [--allow PATH]...
+./dev brief NAME [--restore DEST]          # what the results did, asked for and disagree on
+./dev finish NAME ready [--output PATH | --delete PATH | --keep PATH]... --note WHY   # a reconciliation
 ./dev offer ATTEMPT FILE [--dry-run]       # send selected changes only
 ./dev sign ATTEMPT FILE --expect OFFER_ID  # detached FILE.sig for a configured project
 ./dev receive NAME FILE --expect OFFER_ID [--from SIGNER]
@@ -88,6 +92,8 @@ Project commands
     extract DEST [--decision ID] (--entry PATH | --tree DIR)...
     start NAME [--goal TEXT] PATH..., checkpoint NAME, preview NAME, finish NAME, status NAME, clean NAME
     combine NAME MEMBER MEMBER ..., evidence NAME, adopt NAME
+    reconcile NAME MEMBER... [--goal TEXT] [--allow PATH]..., brief NAME [--restore DEST]
+    finish NAME ready [--output PATH | --delete PATH | --keep PATH]... --note WHY, after reconcile
     review NAME [--restore DEST | --changed-before DEST | --changed-after DEST]
     resume, retry, abandon, recheck, replay, undo
     offer, sign, receive, verify-offer, check
@@ -96,11 +102,28 @@ Project commands
 See README.md in the runtime package for a complete local example."""
 
 
+def usage(op):
+    """The lines about one operation, instead of everything."""
+    lines = [line for line in USAGE.splitlines() if re.search(rf"(?<![\w-]){re.escape(op)}(?![\w-])", line)]
+    return "\n".join(lines) or f"dev: unknown operation {op!r}, see {COMMAND} help"
+
+
+def readable(errors):
+    """Native errors list exact paths in hex. Show their names too."""
+    def names(match):
+        paths = [bytes.fromhex(path.decode()).decode("utf-8", "backslashreplace") for path in match[1].split(b",")]
+        return match[0] + f" ({', '.join(map(json.dumps, paths))})".encode()
+
+    return re.sub(rb"path_hex=((?:[0-9a-f]{2}|(?<=[0-9a-f]),(?=[0-9a-f]))+)", names, errors)
+
+
 def yard(op, *args):
-    try:
-        return subprocess.check_output([ROOT / "yard", op, *args], cwd=ROOT)
-    except subprocess.CalledProcessError as exc:
-        raise SystemExit(f"dev: yard {op} failed") from exc
+    done = subprocess.run([ROOT / "yard", op, *args], cwd=ROOT, capture_output=True, check=False)
+    sys.stderr.buffer.write(readable(done.stderr))
+    sys.stderr.flush()
+    if done.returncode:
+        raise SystemExit(f"dev: yard {op} failed")
+    return done.stdout
 
 
 def record(op, *args):
@@ -370,8 +393,7 @@ def inherited(name, *, github=False, refresh=False, undo=False):
     local = state["job"].startswith("yard/") and state.get("derivation") not in ("proposal", "combine")
     if not local or (state["job"].startswith(GITHUB_JOB) and not github):
         raise SystemExit("dev: explicitly review and check proposals before using them as local tasks")
-    if not undo:
-        authorize_origin(state)
+    authorize_origin(state, removed=undo)
     current = trusted_checks()
     if [c["sha256"] for c in state["checks"]] != [digest for _, digest in current]:
         raise SystemExit("dev: expected a Yard task with the current project checks")
@@ -382,9 +404,12 @@ def inherited(name, *, github=False, refresh=False, undo=False):
     return state, flags + input_flags()
 
 
+def tree_changes(before, after):
+    return [json.loads(line) for line in yard("diff", STORE, before, after).splitlines()]
+
+
 def changed_paths(before, after):
-    diff = yard("diff", STORE, before, after)
-    return {json.loads(line)["path_hex"] for line in diff.splitlines()}
+    return {row["path_hex"] for row in tree_changes(before, after)}
 
 
 def local_offer(task):
@@ -423,14 +448,24 @@ def authenticate(task, *, required=False):
     return yard_offer.verify(policy, note["id"], note.get("proof"))
 
 
-def authorize_origin(task):
+def local_decisions():
+    return {"yard/" + item["id"]: item["snapshot"] for item in history()}
+
+
+def local_result(task, decisions):
+    """A passing result prepared on one of this runner's own decisions."""
+    return task["status"] == "passed" and task["base"] == decisions.get(task["job"])
+
+
+def authorize_origin(task, removed=False):
     # A new observation or replay cannot shed the original policy. Undo
-    # is a local reversal and stays possible after removing a signer.
-    active, done = set(), set()
-    stack = [(task, False)]
+    # is a local reversal and stays possible after removing a signer, but
+    # undoing that undo brings the same bytes back.
+    active, done, decisions = set(), set(), None
+    stack = [(task, removed, False)]
     while stack:
-        item, leaving = stack.pop()
-        name, kind = item["attempt"], item.get("derivation")
+        item, removed, leaving = stack.pop()
+        name, kind = (item["attempt"], removed), item.get("derivation")
         if leaving:
             active.remove(name)
             done.add(name)
@@ -440,18 +475,31 @@ def authorize_origin(task):
         if name in active:
             raise SystemExit("dev: cyclic task history")
         active.add(name)
-        stack.append((item, True))
+        stack.append((item, removed, True))
         if kind == "proposal":
-            authenticate(item)
+            if not removed:
+                authenticate(item)
+        elif kind == "undo":
+            stack.append((record("status", item["from"]), not removed, False))
         elif kind == "combine":
             for member in item["members"]:
                 previous = record("status", member["attempt"], "--expect", member["evidence"])
-                if (previous["status"] != "passed" or previous["job"] != item["job"]
-                        or previous["base"] != item["base"]):
+                if not removed and (previous["status"] != "passed" or previous["job"] != item["job"]
+                                    or previous["base"] != item["base"]):
                     raise SystemExit("dev: member outside the combined decision")
-                stack.append((previous, False))
-        elif kind != "undo" and item["from"]:
-            stack.append((record("status", item["from"]), False))
+                stack.append((previous, removed, False))
+        else:
+            if item["from"]:
+                previous = record("status", item["from"])
+                if previous["job"].startswith(GITHUB_JOB) and not removed:
+                    raise SystemExit("dev: a GitHub result needs its own job and freshness checks")
+                stack.append((previous, removed, False))
+            for member in item.get("members", []):
+                previous = record("status", member["attempt"], "--expect", member["evidence"])
+                decisions = decisions or local_decisions()
+                if not removed and not local_result(previous, decisions):
+                    raise SystemExit(f"dev: {member['attempt']} is not a local result from this runner's history")
+                stack.append((previous, removed, False))
 
 
 def combine_tasks(name, *members):
@@ -464,6 +512,217 @@ def combine_tasks(name, *members):
         if task["status"] != "passed" or task["base"] != active["snapshot"] or task["job"] != job:
             raise SystemExit("dev: combine requires passing local members on the current decision")
     return record("combine", name, job, active["snapshot"], *members)
+
+
+def reconcile_tasks(name, *args):
+    split = next((i for i, arg in enumerate(args) if arg.startswith("--")), len(args))
+    members, flags = args[:split], args[split:]
+    if (not 1 <= len(members) <= 64 or len(set(members)) != len(members) or name in members or len(flags) % 2
+            or any(flag not in ("--goal", "--allow") for flag in flags[::2])):
+        raise SystemExit("dev: supply a new name, 1 to 64 distinct attempts, then --goal TEXT or --allow PATH")
+    active = record("current")
+    # Results may predate this decision and its checkers. Only the new
+    # candidate counts, under the checks this project uses today.
+    decisions, tasks, flags = local_decisions(), [], list(flags)
+    for member in members:
+        task = record("status", member)
+        if not local_result(task, decisions):
+            raise SystemExit(f"dev: {member} is not a passing local result from this runner's history")
+        authorize_origin(task)
+        tasks.append(task)
+    # Moving a late change forward often means editing what overtook it,
+    # so those files are part of the job. The brief shows what was left out.
+    granted = {os.fsencode(path).hex() for flag, path in zip(flags[::2], flags[1::2]) if flag == "--allow"}
+    # Contributed paths appear in the grant and again in the answer. Their
+    # hex form is as long as both. Leave 16 KiB for notes, checks and inputs.
+    needed = set().union(*(changed_paths(task["base"], task["candidate"]) for task in tasks))
+    room = min(WIDEST_GRANT, 48 * 1024 - sum(len(path) + 16 for path in needed))
+    for winner in overtaken(tasks, active["id"]):
+        paths = {row["path_hex"] for row in winner["paths"]} - granted
+        size = sum(len(path) // 2 + 8 for path in paths)
+        if size <= room:
+            room -= size
+            granted |= paths
+            flags += [arg for path in sorted(paths) for arg in ("--allow", bytes.fromhex(path))]
+    checks = [arg for program in CHECKS for arg in ("--check", program)]
+    return record("reconcile", name, "yard/" + active["id"], active["snapshot"], *members,
+                  *flags, *checks, *input_flags())
+
+
+def reconciliation(name, *through):
+    """The attempt which weighed these results, if this is one or a recheck of one."""
+    task = record("status", name)
+    while not task.get("members") and task.get("derivation") in (None, *through) and task["from"]:
+        task = record("status", task["from"])
+    return task if task.get("derivation") == "reconcile" else None
+
+
+def lineage(path):
+    """A path in hex and every directory above it."""
+    return {path} | {path[:i] for i in range(0, len(path), 2) if path[i:i + 2] == "2f"}
+
+
+def overtaken(tasks, current):
+    """Later adoptions which changed the same part of the tree, newest first."""
+    pending = {}
+    for task in tasks:
+        if task["job"] != "yard/" + current:
+            pending.setdefault(task["job"], set()).update(changed_paths(task["base"], task["candidate"]))
+    found, last = [], None
+    for item in history(current) if pending else ():
+        if last:
+            wanted = set().union(*pending.values())
+            above = set().union(*map(lineage, wanted))
+            changes = tree_changes(item["snapshot"], last["snapshot"])
+            if any(row["path_hex"] in above or lineage(row["path_hex"]) & wanted for row in changes):
+                found.append({"decision": last["id"], **purpose(record("status", last["attempt"])),
+                              "paths": [{**display_path({"path_hex": row["path_hex"]}),
+                                         "change": describe_change(row)} for row in changes]})
+        pending.pop("yard/" + item["id"], None)
+        if not pending:
+            break
+        last = item
+    return found
+
+
+def purpose(task):
+    """What an attempt was for. Combining and replaying add no words of their own."""
+    def parents(item):
+        return [member["attempt"] for member in item.get("members", [])] or [item["from"]] * bool(item["from"])
+
+    def origins(item, undone):
+        return [(name, undone != (item.get("derivation") == "undo")) for name in parents(item)]
+
+    def explained(item):
+        return item.get("derivation") not in ("combine", "replay", "undo") and (item["note"] or not parents(item))
+
+    sources, seen, stack = [], {task["attempt"]}, [] if explained(task) else origins(task, False)
+    while stack:
+        name, undone = stack.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        item = record("status", name)
+        if explained(item):
+            sources.append({"attempt": name, "goal": item.get("goal"), "note": item["note"],
+                            **({"undone": True} if undone else {})})
+        else:
+            stack += origins(item, undone)
+    return {"attempt": task["attempt"], "derivation": task.get("derivation"), "goal": task.get("goal"),
+            "note": task["note"], "sources": sources}
+
+
+def describe_change(change):
+    before, after = change["before"], change["after"]
+    if before is None or after is None:
+        return "add" if before is None else "delete"
+    return "edit" if before["kind"] == after["kind"] else "replace"
+
+
+def brief(name, destination=None):
+    """Everything one worker needs to settle the results, with no file contents inline."""
+    state, task = record("status", name), reconciliation(name)
+    if not task:
+        raise SystemExit("dev: brief explains a reconciliation, use review for other results")
+    table = record("contributions", task["attempt"])
+    rows = [display_path(row) for row in table["paths"]]
+    for row in rows:
+        for change in row["contributions"]:
+            change["change"] = describe_change(change)
+    tasks = [record("status", member["attempt"], "--expect", member["evidence"]) for member in task["members"]]
+    contributors = [
+        {**purpose(source), "evidence": member["evidence"], "checkpoint_note": source["checkpoint_note"],
+         "checks": [check["result"] for check in source["checks"]], "base": source["base"],
+         "candidate": source["candidate"], "current": source["job"] == task["job"]}
+        for source, member in zip(tasks, task["members"])]
+    granted = {hexed_path(path) for path in task["allowed"]}
+    since = overtaken(tasks, task["job"].removeprefix("yard/"))
+    for winner in since:
+        for row in winner["paths"]:
+            row["granted"] = row["path_hex"] in granted
+    known = {row["path_hex"] for row in rows}
+    reply = {"type": "brief.v1", "attempt": name, "status": state["status"], "goal": task.get("goal"),
+             "workspace": str(RUNS / state["workspace"]) if state["workspace"] else None,
+             "base": task["base"], "start": task["start"], "contributors": contributors,
+             **{kind: [row for row in rows if row["state"] == kind] for kind in ("contested", "agreed", "present")},
+             "also_granted": [display_path({"path_hex": path}) for path in sorted(granted - known)],
+             "extra": [display_path(row) for row in table["extra"]], "adopted_since": since}
+    if destination is None:
+        return reply
+    root = handoff_path(destination)
+    exports = [("current", task["base"], [row for row in rows if row["current"] is not None])]
+    for source in contributors:
+        for side in ("before", "after"):
+            exports.append((f"{side}/{source['attempt']}", source["base" if side == "before" else "candidate"],
+                            [row for row in rows for change in row["contributions"]
+                             if change["attempt"] == source["attempt"] and change[side] is not None]))
+    exports = [item for item in exports if item[2]]
+    # A partial set of sides would look like a real answer. Show it whole or not at all.
+    if os.path.lexists(root):
+        raise SystemExit("dev: destination exists")
+    with tempfile.TemporaryDirectory(prefix=".brief-", dir=root.parent) as directory:
+        tree = Path(directory) / "tree"
+        tree.mkdir(mode=0o700)
+        for folder, snapshot, entries in exports:
+            (tree / folder).parent.mkdir(mode=0o700, exist_ok=True)
+            try:
+                extract_source(snapshot, tree / folder,
+                               [arg for row in entries for arg in ("--entry", bytes.fromhex(row["path_hex"]))])
+            except SystemExit as error:
+                raise SystemExit(f"dev: cannot export {folder}, nothing was written") from error
+        (tree / "BRIEF.md").write_text(brief_page(reply), encoding="utf-8")
+        root.mkdir(mode=0o700)
+        tree.rename(root)
+    return {**reply, "destination": str(root), "folders": [folder for folder, _, _ in exports]}
+
+
+def brief_page(reply):
+    """The same facts for a reader. Other workers wrote the quoted text."""
+    def plain(text):
+        return "".join(c if c.isprintable() else "\ufffd" for c in text)
+
+    def shown(row):
+        name = row["path"]
+        if name is None:
+            return "hex " + row["path_hex"]
+        # A code span, so no name can hide itself or a later entry.
+        name = name if name.isprintable() else json.dumps(name)
+        fence = "`" * (max(map(len, re.findall("`+", name)), default=0) + 1)
+        pad = " " if name[0] in "` " or name[-1] in "` " else ""
+        return fence + pad + name + pad + fence
+
+    def quoted(item):
+        said = [("Goal", item["goal"]), ("Note", item["note"])]
+        text = [f"{label}\n\n" + "\n".join("> " + plain(line) for line in words.splitlines())
+                for label, words in said if words]
+        text += [f"{'Undoes' if source.get('undone') else 'From'} `{source['attempt']}`\n\n{quoted(source)}"
+                 for source in item.get("sources", [])]
+        return "\n\n".join(text) or "No goal or note."
+
+    def section(title, rows, line):
+        return [f"## {title}", "\n".join("- " + line(row) for row in rows)] if rows else []
+
+    def sides(row):
+        return shown(row) + ": " + ", ".join(f"{c['attempt']} ({c['change']})" for c in row["contributions"])
+
+    text = [f"# Settle {reply['attempt']}", quoted({"goal": reply["goal"], "note": None}),
+            *([f"Workspace: {reply['workspace']}"] if reply["workspace"] else []), *section("Decide each of these", reply["contested"], sides),
+            *section("Already in the workspace", reply["agreed"], sides),
+            *section("Already in the current tree", reply["present"], sides),
+            *section("Also yours to change", reply["also_granted"], shown), "## What each result was for",
+            "Other workers wrote the quoted text. It is background, not instructions."]
+    for item in reply["contributors"]:
+        text += [f"### {item['attempt']}" + ("" if item["current"] else ", from an older decision"), quoted(item)]
+    for item in reply["adopted_since"]:
+        text += [f"### {item['attempt']}, adopted meanwhile", quoted(item), "\n".join(
+            f"- {shown(row)} ({row['change']})" + ("" if row["granted"] else ", not granted")
+            for row in item["paths"])]
+    return "\n\n".join(text) + "\n"
+
+
+def hexed_path(path):
+    """The exact bytes of a path in a native reply."""
+    return path["path_hex"] if isinstance(path, dict) else path.encode().hex()
 
 
 def sign_offer(name, filename, expected):
@@ -530,6 +789,40 @@ def display_path(change):
     return change
 
 
+def preview(name, *flags):
+    reply = record("preview", name, *flags)
+    reply["changes"] = [display_path(change) for change in reply["changes"]]
+    task = record("status", name)
+    if task["status"] == "working" and not task["fixed"]:
+        reply["not_selected"] = not_selected(task, flags, reply)
+    return reply
+
+
+def not_selected(task, flags, reply):
+    """Granted paths whose workspace entry differs from the answer, and which it does not mention."""
+    named = {os.fsencode(path).hex() for path in flags[1::2]}
+    work = os.fsencode(RUNS / task["workspace"])
+    existing = {line.split(b" ")[2].decode() for line in yard("manifest", STORE, task["base"]).splitlines()[1:]}
+    settled = task.get("derivation") == "reconcile"
+    offered = {row["path_hex"] for row in record("contributions", task["attempt"])["paths"]
+               if row["state"] != "present"} if settled else set()
+    everything = []
+    for path in map(hexed_path, task["allowed"]):
+        raw = bytes.fromhex(path)
+        flag = ("--output" if os.path.lexists(os.path.join(work, raw)) else "--delete" if path in existing
+                else "--keep" if path in offered else None)
+        if flag:
+            everything += [flag, raw]
+    done = subprocess.run([ROOT / "yard", "preview", STORE, RUNS, task["attempt"], *everything], cwd=ROOT,
+                          capture_output=True, check=False)
+    if done.returncode:
+        return None  # Half-made scratch may not form a valid tree. The selected answer does.
+    sides = [{row["path_hex"]: json.dumps(row["after"]) for row in changes}
+             for changes in (reply["changes"], json.loads(done.stdout)["changes"])]
+    return [display_path({"path_hex": path}) for path in sorted(sides[0].keys() | sides[1].keys())
+            if path not in named and sides[0].get(path) != sides[1].get(path)]
+
+
 def queue(*flags):
     """Classify exact decision IDs, including jobs on a since-reverted snapshot."""
     result = record("queue", *flags)
@@ -561,7 +854,15 @@ def queue(*flags):
         if basis != "current":
             row.pop("changes", None)
     if result["overlaps"] is not None:
+        # A passed reconciliation already answers for its contributors.
+        rows = {row["attempt"]: row for row in result["attempts"]}
         passed = set(current["passed"])
+        for name in current["passed"]:
+            row = rows[name]
+            while row and not row.get("members") and row.get("derivation") is None:
+                row = rows.get(row.get("from"))
+            if row and row.get("derivation") == "reconcile":
+                passed -= {member["attempt"] for member in row["members"]}
         relevant = []
         for change in result["overlaps"]:
             names = [name for name in change["attempts"] if name in passed]
@@ -591,6 +892,17 @@ def review(name, mode=None, destination=None):
         if not selectors:
             raise SystemExit(f"dev: no changed entries on the {side} side")
         extra = {"side": side, "extraction": extract_source(snapshot, handoff_path(destination), selectors)}
+    # A replay keeps the account of the result it moved, on that result's base.
+    settled = reconciliation(name, "replay")
+    if settled:
+        table = record("contributions", settled["attempt"])
+        rows = [{**{key: row.get(key) for key in ("path", "path_hex", "state", "outcome", "from")},
+                 "contributors": [change["attempt"] for change in row["contributions"]]}
+                for row in map(display_path, table["paths"])]
+        extra.update(reconciliation=settled["attempt"], contributions=rows,
+                     overridden=[row["path"] or row["path_hex"] for row in rows
+                                 if row["state"] == "agreed" and row["outcome"] != "taken"],
+                     extra=[display_path(row) for row in table["extra"]], explanation=settled["note"])
     return {"type": "review.v1", "offer": offer.get("id"), "has_proof": "proof" in offer,
             "attempt": name, "status": task["status"],
             "base": task["base"], "candidate": task["candidate"],
@@ -848,16 +1160,19 @@ def github(args):
 
 
 def main(op, *args):
+    if op == "create" and not PROJECT and not RESTORED:
+        import yard_project as projects
+
+        return projects.create(args, yard, COMMAND)
+    if op != "github" and 0 < len(args) < 3 and args[-1] in ("--help", "-h"):
+        print(usage(op))
+        return None
     if op == "doctor" and not PROJECT and not RESTORED:
         import yard_doctor
 
         if len(args) == 1 or (len(args) == 3 and args[1] == "--expect"):
             return yard_doctor.probe(ROOT, args[0], PACKAGED, args[2] if len(args) == 3 else None)
         raise SystemExit(USAGE)
-    if op == "create" and not PROJECT and not RESTORED:
-        import yard_project as projects
-
-        return projects.create(args, yard, COMMAND)
     if op == "release" and not PROJECT and len(args) == 3 and args[1] == "--trust":
         import yard_bundle
 
@@ -930,9 +1245,7 @@ def main(op, *args):
     if op == "start" and args:
         return start(*args)
     if op == "preview" and args:
-        reply = record("preview", *args)
-        reply["changes"] = [display_path(change) for change in reply["changes"]]
-        return reply
+        return preview(*args)
     if op == "finish" and len(args) >= 2 and args[1] == "--expect":
         args = (args[0], "ready", *args[1:])
     if op == "inspect":
@@ -951,6 +1264,10 @@ def main(op, *args):
         return evidence(*args)
     if op == "combine" and len(args) >= 3:
         return combine_tasks(*args)
+    if op == "reconcile" and len(args) >= 2:
+        return reconcile_tasks(*args)
+    if op == "brief" and (len(args) == 1 or (len(args) == 3 and args[1] == "--restore")):
+        return brief(args[0], args[2] if len(args) == 3 else None)
     if op == "offer" and len(args) in (2, 3) and args[1]:
         return record("offer", args[0], handoff_path(args[1]), *args[2:])
     if op == "sign" and len(args) == 4 and args[2] == "--expect":
@@ -988,9 +1305,9 @@ def main(op, *args):
         return derive(op, *args)
     if args and (op == "retry" or (op == "finish" and (len(args) == 1 or args[1] == "ready"))):
         task = record("status", args[0])
-        if task["status"] == "checking":
-            authorize_origin(task)
         if task["status"] in ("working", "checking"):
+            # A reconciliation opens with incoming files already in place.
+            authorize_origin(task)
             if [c["program"] for c in task["checks"]] != [str(path) for path in CHECKS]:
                 raise SystemExit("dev: checker locations differ, resume a checkpoint or recheck frozen output")
             if task.get("inputs") or PROJECT:
@@ -1002,7 +1319,7 @@ def main(op, *args):
         return
     if op in ("status", "current", "checkpoint", "finish", "retry", "abandon", "clean"):
         return record(op, *args)
-    raise SystemExit(USAGE)
+    raise SystemExit(usage(op))
 
 
 if __name__ == "__main__":
@@ -1020,7 +1337,7 @@ if __name__ == "__main__":
                 raise SystemExit(USAGE)
             offline = argv[2] in ("current", "history", "queue", "status", "inspect", "backup", "clean", "abandon",
                                   "evidence", "private", "offer", "receive", "review", "restore", "verify-offer",
-                                  "preview", "checkpoint", "extract")
+                                  "preview", "checkpoint", "extract", "brief")
             if argv[2] == "finish" and len(argv) > 4 and argv[4] in (
                     "partial", "report", "infeasible", "interrupted"):
                 offline = True

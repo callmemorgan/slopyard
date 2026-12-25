@@ -50,12 +50,15 @@ with its base. The project helper narrows the report to current local
 passes. Each compared row has a `changes` count. An overlap lists a
 `path_hex` and all attempts that changed that path. The helper includes
 a UTF-8 `path` when available. Two identical replacements still conflict.
+A passed [reconciliation](reconciliation.md) stands in for its own
+contributors, so the helper lists only its conflicts with other results.
 A selected but unchanged file contributes no change.
 
 This is a preview of file conflicts. A parent directory removed by one
 candidate and a child added by another can still make the combined tree
 invalid. Even structurally valid changes can interact. Use
 [combine](combination.md) and check the actual result before selecting it.
+Hand a real conflict to a worker with [reconcile](reconciliation.md).
 
 ## Concurrent reads
 

@@ -2,6 +2,7 @@ use store.{local,snapshots,get,verify}
 use files.{restore,extract}
 use workspace.{save_tree,templates,approve}
 use history.{diff,valid_id}
+use receipt.{valid_alias}
 use handoff.{capture,resolve}
 use runner.{run,locked,runner_op}
 use adoption.{decision_op,decide,decide_locked}
@@ -13,6 +14,7 @@ use private.{private_command,private_usage}
 use pack.{pack_command,pack_usage}
 use offer.{offer_command,offer_usage}
 use queue.{queue}
+use reconciliation.{contributions}
 
 fn usage()->Bytes = {
   let dst=buffer()
@@ -31,6 +33,7 @@ fn usage()->Bytes = {
   buf_append(dst,"yard finish STORE RUNS ATTEMPT < answer.json\n")
   buf_append(dst,"yard preview STORE RUNS ATTEMPT [--output PATH | --delete PATH]... [--note TEXT]\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT ready [--expect SNAPSHOT] [--output PATH | --delete PATH]... [--note TEXT]\n")
+  buf_append(dst,"yard finish STORE RUNS RECONCILIATION ready [--expect SNAPSHOT] [--output PATH | --delete PATH | --keep PATH]... --note TEXT\n")
   buf_append(dst,"yard finish STORE RUNS ATTEMPT partial|interrupted|report|infeasible [--note TEXT]\n")
   buf_append(dst,"yard status STORE RUNS ATTEMPT [--expect EVIDENCE]\n")
   buf_append(dst,"yard queue STORE RUNS [--overlaps]\n")
@@ -39,6 +42,8 @@ fn usage()->Bytes = {
   buf_append(dst,"yard recheck STORE RUNS NEW_ATTEMPT FROM_ATTEMPT [--rebind PROGRAM | --check PROGRAM]... [--input NAME=/FILE]...\n")
   buf_append(dst,"yard propose STORE RUNS ATTEMPT JOB BASE BEFORE AFTER --allow PATH ... [--note TEXT]\n")
   buf_append(dst,"yard combine STORE RUNS NAME JOB BASE MEMBER MEMBER ...\n")
+  buf_append(dst,"yard reconcile STORE RUNS NAME JOB BASE MEMBER... [--goal TEXT] [--allow PATH]... [--check PROGRAM]... [--input NAME=/FILE]...\n")
+  buf_append(dst,"yard contributions STORE RUNS ATTEMPT\n")
   buf_append(dst,"yard replay STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]... [--input NAME=/FILE]...\n")
   buf_append(dst,"yard undo STORE RUNS NEW_ATTEMPT FROM_ATTEMPT JOB BASE [--rebind PROGRAM]... [--input NAME=/FILE]...\n")
   buf_append(dst,"yard clean STORE RUNS ATTEMPT [--discard]\n")
@@ -64,6 +69,10 @@ fn command()->Result[Bytes,Bytes] = {
   if argc()<2 || arg(1)=="" { return Err(usage()) }
   let op=arg(0)
   if op=="queue" { return queue() }
+  if op=="contributions" {
+    if argc()!=4 || arg(2)=="" || !valid_alias(arg(3)) { return Err(usage()) }
+    return contributions(local(arg(1)),arg(2),arg(3))
+  }
   if op=="private" { return private_command() }
   if op=="offer" || op=="receive" { return offer_command() }
   if op=="pack" || op=="unpack" { return pack_command() }

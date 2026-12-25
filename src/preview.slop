@@ -51,14 +51,14 @@ fn scan(store:Store,root:Bytes,in paths:Vec[Bytes],pins:Strings,confirm:Bool)->R
   Ok(buf_take_bytes(rows))
 }
 
-pub fn preview(store:Store,root base:Bytes,in outputs:Vec[Bytes],in removals:Vec[Bytes],
+pub fn preview(store:Store,root base ground:Bytes,in outputs:Vec[Bytes],in removals:Vec[Bytes],
                expected:Bytes)->Result[Preview,Bytes] = {
   let paths=sorted(outputs)
   let deleted=validate(paths,removals)?
   let before=get(store,"manifest",base)?
   let pins=strings()
   let fresh=scan(store,root,paths,pins,false)?
-  let after=assemble(before,fresh,deleted)?
+  let after=assemble(if ground=="" then before else ground,fresh,deleted)?
   let reply=invoke("yard-io","preview-manifest","","","",after)?
   if reply.len!=65 || reply[64]!=10 || !valid_id(reply[0..64]) { return Err("invalid preview response") }
   let id=reply[0..64]

@@ -7,19 +7,20 @@ use receipt.{valid_alias,valid_operation}
 use store.{Store,local,verify}
 use files.{restore}
 use workspace.{save_tree,inherited}
-use projection.{project,transfer}
+use projection.{project_onto,transfer}
 use attempt.{Plan,Answer,State,load,persist,working,terminal,selected,verdict,check_result,members,
              outcome,same_answer,same_plan,add_path,valid_goal,fits,serialized}
 use inputs.{Inputs,inputs,bind_input,same_inputs}
 use attempt_json.{render,read_answer}
 use json.{read_json}
 use combination.{combine}
+use reconciliation.{assign,settle,repeats,Settled}
 use preview.{preview,describe}
 
 fn derived(op:Bytes)->Bool = op=="replay" || op=="undo"
 
 fn creates(op:Bytes)->Bool = derived(op) || op=="propose" || op=="combine" ||
-  op=="start" || op=="resume" || op=="recheck"
+  op=="reconcile" || op=="start" || op=="resume" || op=="recheck"
 
 pub fn runner_op(op:Bytes)->Bool = creates(op) || op=="checkpoint" || op=="retry" || op=="preview" ||
   op=="abandon" || op=="finish" || op=="status" || op=="clean"
@@ -45,7 +46,7 @@ pub fn run()->Result[Bytes,Bytes] = {
   }
   let op=arg(0)
   if (derived(op) && (argc()<7 || argc()%2!=1)) || (op=="propose" && (argc()<10 || argc()%2!=0)) ||
-     (op=="combine" && (argc()<8 || argc()>70)) ||
+     (op=="combine" && (argc()<8 || argc()>70)) || (op=="reconcile" && argc()<7) ||
      (op=="start" && (argc()<6 || argc()%2!=0)) ||
      ((op=="resume" || op=="recheck") && (argc()<5 || argc()%2!=1)) ||
      (op=="clean" && argc()!=4 && (argc()!=5 || arg(4)!="--discard")) ||
@@ -74,7 +75,7 @@ pub fn run()->Result[Bytes,Bytes] = {
   response(capture(args,input),op)
 }
 
-type Location = {store:Store,work:Bytes,check:Bytes,recovery:Store}
+type Location = {store:Store,runs:Bytes,work:Bytes,check:Bytes,recovery:Store}
 
 fn wipe(which:Bytes)->Result[Unit,Bytes] = {
   let result=invoke("yard-run","wipe",which,"","","")?
@@ -149,7 +150,7 @@ fn bind(p:Plan,first:usize,recheck:Bool)->Result[Programs,Bytes] = {
   Ok(Programs(paths,pins,bound))
 }
 
-fn plan(key:Bytes)->Result[Plan,Bytes] = {
+fn plan(key:Bytes,first:usize)->Result[Plan,Bytes] = {
   let job=arg(4)
   let base=arg(5)
   if !valid_operation(job) || !valid_id(base) { return Err("invalid job or base ID") }
@@ -159,7 +160,8 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
   let files=inputs()
   let mut fixed=false
   let mut goal=""
-  let mut i=6
+  if (argc()-first)%2!=0 { return Err("invalid attempt arguments") }
+  let mut i=first
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     let value=arg(i+1)
@@ -187,8 +189,19 @@ fn plan(key:Bytes)->Result[Plan,Bytes] = {
 fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
   if op=="propose" { return propose(store,key) }
   if op=="combine" { return combine(store,runs,key) }
+  if op=="reconcile" {
+    let mut names=Vec[Bytes]()
+    let mut i=6
+    while i<argc() && valid_alias(arg(i)) decreases argc()-i {
+      names.push(arg(i))
+      i=i+1
+    }
+    let p=plan(key,i)?
+    if p.fixed { return Err("expected --allow for new work, not --fixed") }
+    return assign(store,runs,p,names)
+  }
   if op=="start" {
-    let p=plan(key)?
+    let p=plan(key,6)?
     verify(store,p.base)?
     return Ok(working(p,"",""))
   }
@@ -199,8 +212,8 @@ fn prepare(store:Store,runs key op:Bytes)->Result[State,Bytes] = {
   let p=source.plan
   verify(store,p.base)?
   verify(local(join_bytes(runs,"/.checkpoints")),source.checkpoint)?
-  let next=Plan(key,p.job,p.base,p.key,source.checkpoint,"",p.fixed,p.allowed,
-                parent.suite.paths,parent.suite.pins,parent.suite.inputs,members(),p.goal)
+  let next=Plan(key,p.job,p.base,p.key,source.checkpoint,p.derived,p.fixed,p.allowed,
+                parent.suite.paths,parent.suite.pins,parent.suite.inputs,p.group,p.goal)
   Ok(working(next,source.checkpoint,source.recovery_note))
 }
 
@@ -213,7 +226,7 @@ fn materialize(loc:Location,state:State,retry:Bool)->Result[State,Bytes] = {
     wipe("work")?
   } else persist(State(p,state.checkpoint,state.recovery_note,state.answer,"preparing","",strings()))?
   let resume=state.checkpoint!=""
-  let id=if resume then state.checkpoint else p.base
+  let id=if resume then state.checkpoint else if p.group.start!="" then p.group.start else p.base
   let restored=restore(if resume then loc.recovery else loc.store,id,loc.work)?
   if restored!=join_bytes(id,"\n") { return Err("unexpected restore response") }
   let active=working(p,state.checkpoint,state.answer.note)
@@ -233,27 +246,35 @@ fn ready(p:Plan,first:usize)->Result[Answer,Bytes] = {
   if first>argc() || (argc()-first)%2!=0 { return Err("invalid selection") }
   let outputs=if p.fixed && (argc()==first || (argc()==first+2 && arg(first)=="--note")) then p.allowed else word_map()
   let deletes=word_map()
+  let keeps=word_map()
+  let shared=p.derived=="reconcile"
   let mut message=""
   let mut i=first
   while i<argc() decreases argc()-i {
     if arg(i)=="--output" then add_path(outputs,arg(i+1))?
     else if arg(i)=="--delete" then add_path(deletes,arg(i+1))?
+    else if shared && arg(i)=="--keep" then add_path(keeps,arg(i+1))?
     else if arg(i)=="--note" { message=note(i)? }
     else { return Err("ready expects --output PATH, --delete PATH or a final --note TEXT") }
     i=i+2
   }
-  let a=Answer("ready",message,outputs,deletes)
-  selected(p,a)?
+  let a=Answer("ready",message,outputs,deletes,keeps)
+  if !shared { selected(p,a)? }
   Ok(a)
 }
 
 fn answer(p:Plan,guarded:Bool)->Result[Answer,Bytes] = {
   if argc()==5 { return read_answer(p) }
   let kind=arg(5)
-  if outcome(kind) { return Ok(Answer(kind,note(6)?,word_map(),word_map())) }
+  if outcome(kind) { return Ok(Answer(kind,note(6)?,word_map(),word_map(),word_map())) }
   if kind!="ready" { return Err("invalid result declaration") }
   ready(p,if guarded then 8 else 6)
 }
+
+// An agreed change is part of the answer without being read again. An
+// ordinary task contributes nothing beyond the worker's own selection.
+fn complete(loc:Location,p:Plan,a:Answer)->Result[Settled,Bytes] =
+  if p.derived=="reconcile" && a.kind=="ready" then settle(loc.store,loc.runs,p,a) else Ok(Settled(a,"",word_map()))
 
 fn checkpoint(loc:Location,base:Bytes)->Result[Bytes,Bytes] = {
   let id=save_tree(loc.recovery,loc.work,inherited(loc.store,base)?,false)?
@@ -315,10 +336,17 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
   let p=state.plan
   let guarded=argc()>=7 && arg(6)=="--expect"
   if guarded && (argc()<8 || !valid_id(arg(7))) { return Err("expected a full reviewed snapshot ID") }
-  let a=answer(p,guarded)?
+  let request=answer(p,guarded)?
+  let whole=complete(loc,p,request)?
+  let a=whole.answer
+  if p.derived=="reconcile" && a.kind=="ready" && a.note=="" {
+    return Err("a reconciliation needs --note TEXT to explain its outcome")
+  }
   if state.status!="working" {
     if guarded && arg(7)!=state.candidate { return Err("different candidate for existing attempt") }
-    if !same_answer(a,state.answer) { return Err("conflicting result for attempt") }
+    if !same_answer(a,state.answer) || !repeats(loc.store,whole,state.candidate)? {
+      return Err("conflicting result for attempt")
+    }
     if state.status=="checking" { return restart_checks(loc,state) }
     return Ok(state)
   }
@@ -331,10 +359,10 @@ fn finish(loc:Location,state:State)->Result[State,Bytes] = {
     return Ok(closed)
   }
   fits(State(p,state.checkpoint,state.recovery_note,a,"checking",p.base,strings()))?
-  let updates=paths(a.outputs)
-  let removals=paths(a.deletions)
-  let id=if guarded then preview(loc.store,loc.work,p.base,updates,removals,arg(7))?.id
-         else project(loc.store,loc.work,p.base,updates,removals)?
+  let updates=paths(request.outputs)
+  let removals=paths(request.deletions)
+  let id=if guarded then preview(loc.store,loc.work,p.base,whole.ground,updates,removals,arg(7))?.id
+         else project_onto(loc.store,loc.work,p.base,whole.ground,updates,removals)?
   checks(loc,p,state.checkpoint,state.recovery_note,a,id)
 }
 
@@ -365,7 +393,7 @@ fn derive(store:Store,key op:Bytes,parent:Parent)->Result[State,Bytes] = {
   let next=Plan(key,job,base,p.key,"",op,false,p.allowed,
                 parent.suite.paths,parent.suite.pins,parent.suite.inputs,members(),
                 if op=="undo" then "" else p.goal)
-  let a=Answer("ready","",change.outputs,change.deletions)
+  let a=Answer("ready","",change.outputs,change.deletions,word_map())
   selected(next,a)?
   Ok(State(next,"","",a,"checking",change.id,strings()))
 }
@@ -391,7 +419,7 @@ fn propose(store:Store,key:Bytes)->Result[State,Bytes] = {
   let plan=Plan(key,job,base,"","","proposal",false,allowed,word_map(),strings(),inputs(),members(),"")
   let names=paths(allowed)
   let change=transfer(store,before,after,base,names)?
-  let a=Answer("ready",message,change.outputs,change.deletions)
+  let a=Answer("ready",message,change.outputs,change.deletions,word_map())
   selected(plan,a)?
   Ok(State(plan,"","",a,"unverified",change.id,strings()))
 }
@@ -408,7 +436,7 @@ fn abandon(state:State)->Result[State,Bytes] = {
     closed=State(p,state.checkpoint,state.recovery_note,state.answer,
                  verdict(p,state.results),state.candidate,state.results)
   } else if state.status=="preparing" {
-    let a=Answer("interrupted","",word_map(),word_map())
+    let a=Answer("interrupted","",word_map(),word_map(),word_map())
     closed=State(p,state.checkpoint,state.recovery_note,a,"interrupted","",strings())
   } else { return Err("only an interrupted preparation or verification can be abandoned") }
   persist(closed)?
@@ -443,8 +471,8 @@ fn issue(loc:Location,op key record:Bytes)->Result[State,Bytes] = {
   if prior.status!="preparing" { return Err("attempt exists, use status or a new key") }
   // Keep the exact recorded origin. The parent may have checkpointed
   // again since this interrupted preparation.
-  let plan=if op=="start" then p
-           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,"",p.fixed,p.allowed,p.checks,p.pins,p.inputs,members(),p.goal)
+  let plan=if op=="start" || op=="reconcile" then p
+           else Plan(key,p.job,p.base,p.parent,prior.plan.origin,p.derived,p.fixed,p.allowed,p.checks,p.pins,p.inputs,p.group,p.goal)
   if !same_plan(prior.plan,plan) { return Err("different request for existing attempt") }
   materialize(loc,prior,true)
 }
@@ -488,17 +516,18 @@ pub fn locked()->Result[Bytes,Bytes] = {
   let runs=arg(3)
   let key=arg(4)
   let dir=join_bytes(join_bytes(runs,"/"),key)
-  let loc=Location(local(arg(2)),join_bytes(dir,"/work"),join_bytes(dir,"/check"),
+  let loc=Location(local(arg(2)),runs,join_bytes(dir,"/work"),join_bytes(dir,"/check"),
                    local(join_bytes(runs,"/.checkpoints")))
   if arg(1)=="preview" {
     let state=load(invoke("yard-run","read","","","","")?,key)?
     if state.status!="working" { return Err("preview requires an open workspace, review a frozen candidate instead") }
     let p=state.plan
-    let selected=ready(p,5)?
-    fits(State(p,state.checkpoint,state.recovery_note,selected,"checking",p.base,strings()))?
-    let updates=paths(selected.outputs)
-    let removals=paths(selected.deletions)
-    let proposed=preview(loc.store,loc.work,p.base,updates,removals,"")?
+    let request=ready(p,5)?
+    let whole=complete(loc,p,request)?
+    fits(State(p,state.checkpoint,state.recovery_note,whole.answer,"checking",p.base,strings()))?
+    let updates=paths(request.outputs)
+    let removals=paths(request.deletions)
+    let proposed=preview(loc.store,loc.work,p.base,whole.ground,updates,removals,"")?
     return Ok(describe(key,p.base,proposed))
   }
   Ok(render(transition(loc,arg(1),key)?))

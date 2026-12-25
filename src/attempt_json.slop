@@ -102,10 +102,14 @@ pub fn render(state:State)->Bytes = {
     quote(dst,p.derived)
   }
   member_fields(dst,p.group)
+  if p.group.start!="" {
+    buf_append(dst,",\"start\":")
+    quote(dst,p.group.start)
+  }
   buf_append(dst,",\"resumed_from\":")
   optional(dst,p.origin)
   buf_append(dst,",\"workspace\":")
-  if p.derived!="" || (p.parent!="" && p.origin=="") then buf_append(dst,"null")
+  if (p.derived!="" && p.derived!="reconcile") || (p.parent!="" && p.origin=="") then buf_append(dst,"null")
   else quote(dst,join_bytes(p.key,"/work"))
   buf_append(dst,",\"checkpoint\":")
   optional(dst,state.checkpoint)
@@ -123,6 +127,10 @@ pub fn render(state:State)->Bytes = {
   paths(dst,answer.outputs)
   buf_append(dst,",\"deletions\":")
   paths(dst,answer.deletions)
+  if map_len(answer.kept)>0 {
+    buf_append(dst,",\"kept\":")
+    paths(dst,answer.kept)
+  }
   buf_append(dst,",\"candidate\":")
   optional(dst,state.candidate)
   buf_append(dst,",\"status\":")
@@ -173,13 +181,15 @@ pub fn read_answer(plan:Plan)->Result[Answer,Bytes] = {
   let mut note=""
   let outputs=word_map()
   let deletes=word_map()
+  let keeps=word_map()
+  let shared=plan.derived=="reconcile"
   let mut step=object_start(data,skip_space(data,0))?
   while step.more decreases data.len-step.next {
     let name=member(data,step.next)?
     if map_has(seen,name.value) { return Err("duplicate result field") }
     map_put(seen,name.value,1)
-    if name.value=="outputs" || name.value=="deletions" {
-      let names=if name.value=="outputs" then outputs else deletes
+    if name.value=="outputs" || name.value=="deletions" || (shared && name.value=="kept") {
+      let names=if name.value=="outputs" then outputs else if name.value=="kept" then keeps else deletes
       let end=list(data,name.next,names)?
       step=advance(data,end)?
     } else if name.value=="kind" || name.value=="note" {
@@ -190,12 +200,13 @@ pub fn read_answer(plan:Plan)->Result[Answer,Bytes] = {
   }
   if skip_space(data,step.next)!=data.len { return Err("trailing result data") }
   if note.len>4096 { return Err("note exceeds 4096 bytes") }
-  let explicit=map_has(seen,"outputs") || map_has(seen,"deletions")
+  let explicit=map_has(seen,"outputs") || map_has(seen,"deletions") || map_has(seen,"kept")
   if kind=="ready" {
-    let a=Answer(kind,note,if plan.fixed && !explicit then plan.allowed else outputs,deletes)
-    selected(plan,a)?
+    let a=Answer(kind,note,if plan.fixed && !explicit then plan.allowed else outputs,deletes,keeps)
+    // Agreed changes complete the answer to a reconciliation first.
+    if !shared { selected(plan,a)? }
     return Ok(a)
   }
   if !outcome(kind) || explicit { return Err("expected a result kind with no outputs") }
-  Ok(Answer(kind,note,outputs,deletes))
+  Ok(Answer(kind,note,outputs,deletes,keeps))
 }

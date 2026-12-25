@@ -22,7 +22,9 @@ had never existed and humans had never written software?”
   frozen results, including after cleanup.
 - `./dev queue --overlaps` lists actual path conflicts on the active
   decision. To take several results together, [combine](docs/combination.md)
-  and check them before adopting any of the individual answers.
+  and check them before adopting any of the individual answers. When they
+  conflict, assign a [reconciliation](docs/reconciliation.md) and start
+  from `./dev brief NAME`. Record the assignment with `--goal` on `start`.
 - Keep [private configuration](docs/private.md) in a separate encrypted
   vault. Never use real credentials in fixtures. `make check-private`
   exercises age, recovery and a disposable public mirror.

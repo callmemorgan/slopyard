@@ -1,8 +1,9 @@
 // A generation binds logical roots. Verification independently follows each
 // reference so a matching root digest cannot hide a missing object.
 use adoption.{Decision,decision,check_evidence,pointer}
-use attempt.{State,load,terminal,same_answer,same_paths,same_plan,Evidence}
+use attempt.{State,load,terminal,same_answer,same_paths,same_plan,same_group,Evidence}
 use combination.{reconstruct}
+use reconciliation.{audit}
 use host.{invoke}
 use inventory.{Objects,Contents,Record,Inventory,runner_layout,read_attempt,objects,inspect_objects}
 use store.{local,get}
@@ -27,7 +28,7 @@ fn record(state:State,raw:Bytes)->Record = {
   member_fields(fields,p.group)
   for i in 0..map_len(p.checks) { buf_append(pins,text_get(p.pins,i)) }
   Record(p.key,raw,raw[0..64],p.base,state.status,p.parent,p.origin,state.checkpoint,
-         state.candidate,buf_take_bytes(pins),buf_take_bytes(fields),p.derived=="combine")
+         state.candidate,buf_take_bytes(pins),buf_take_bytes(fields),p.derived)
 }
 
 fn line(dst:Buffer,tag value:Bytes)->Unit = {
@@ -51,8 +52,11 @@ fn checkpoint(area:Objects,id:Bytes,needed:WordMap)->Result[Unit,Bytes] = {
   Ok()
 }
 
+fn grouped(row:Record)->Bool = row.derived=="combine" || row.derived=="reconcile"
+
 // Count references to each record, then peel leaves. A proposal may
 // have several contributors, and several proposals may reuse a result.
+// A resumed reconciliation has contributors as well as a parent.
 // Each edge is visited twice, without recursion or a depth limit.
 fn lineage(in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
   let count=words(rows.len)
@@ -60,7 +64,7 @@ fn lineage(in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
   let mut edges=Vec[usize]()
   for i in 0..rows.len {
     let row=rows[i]
-    if row.combined then {
+    if grouped(row) {
       let group=load(row.raw,row.key)?.plan.group
       for j in 0..map_len(group.names) {
         let name=map_key(group.names,j)
@@ -71,7 +75,8 @@ fn lineage(in rows:Vec[Record],index:WordMap)->Result[Unit,Bytes] = {
         }
         edges.push(from)
       }
-    } else if row.parent!="" {
+    }
+    if row.parent!="" {
       if !map_has(index,row.parent) { return Err(missing("parent attempt",row.parent)) }
       edges.push(map_get(index,row.parent))
     }
@@ -110,6 +115,7 @@ fn verify_combination(source:Objects,row:Record,in rows:Vec[Record],index:WordMa
     keys.push(name)
     records.push(rows[map_get(index,name)].raw)
   }
+  if row.derived=="reconcile" { return audit(source.store,claimed,records) }
   let result=reconstruct(source.store,row.key,claimed.plan.job,row.base,keys,records)?
   let actual=result.state
   if !same_plan(actual.plan,claimed.plan) || !same_answer(actual.answer,claimed.answer) ||
@@ -122,13 +128,15 @@ fn related(child parent:State)->Bool = {
   let base=parent.plan
   if !same_paths(p.allowed,base.allowed) { return false }
   if p.goal!=(if p.derived=="undo" then "" else base.goal) { return false }
-  if p.derived=="" {
+  if p.derived=="" || p.derived=="reconcile" {
     if p.job!=base.job || p.base!=base.base || p.fixed!=base.fixed { return false }
     if p.origin=="" {
       // A recheck may change its programs, but not the submitted answer.
       return terminal(parent) && child.candidate!="" && child.candidate==parent.candidate &&
         map_len(p.checks)>0 && same_answer(child.answer,parent.answer)
     }
+    // A replacement worker weighs exactly the same contributions.
+    if p.derived!=base.derived || !same_group(p.group,base.group) { return false }
     // A resume may name an older checkpoint of a still-working parent.
     if parent.status=="preparing" || parent.checkpoint=="" || child.checkpoint=="" { return false }
   } else if parent.status!="passed" { return false }
@@ -144,6 +152,7 @@ fn related(child parent:State)->Bool = {
 fn verify_record(state:State,source recovery:Objects,needed pins:WordMap)->Result[Unit,Bytes] = {
   let p=state.plan
   require_snapshot(source,p.base)?
+  if p.group.start!="" { require_snapshot(source,p.group.start)? }
   if state.candidate!="" { require_snapshot(source,state.candidate)? }
   checkpoint(recovery,state.checkpoint,needed)?
   checkpoint(recovery,p.origin,needed)?
@@ -279,7 +288,7 @@ fn graph(input:Graph,runs reader:Bytes,required:WordMap,expected:Bytes,mode:Mode
   lineage(rows,index)?
   for i in 0..rows.len {
     let row=rows[i]
-    if row.combined {
+    if grouped(row) {
       let failure=buffer()
       scratch {
         match verify_combination(source,row,rows,index) {

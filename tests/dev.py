@@ -239,6 +239,299 @@ class Development(ProjectCase):
         self.dev("adopt", "old", fail=True)
         self.assertEqual(self.dev("current"), current)
 
+    def result(self, name, values, *goal, note="", job=None, checkpoint=None):
+        """A passing answer. A job starts it natively, outside the helper."""
+        words = [word for path in values for word in ("--allow", path)]
+        if job:
+            checks = [word for program in self.checks for word in ("--check", program)]
+            self.native("start", name, *job, *words, *checks, *self.inputs())
+        else:
+            self.dev("start", name, *goal, *words)
+        chosen = []
+        for path, value in values.items():
+            target = self.runs / name / "work" / path
+            if value is None:
+                target.unlink()
+            else:
+                target.parent.mkdir(exist_ok=True)
+                target.write_text(value)
+            chosen += ["--delete" if value is None else "--output", path]
+        if checkpoint:
+            self.dev("checkpoint", name, "--note", checkpoint)
+        finish = ("finish", name, "ready", *chosen, *(("--note", note) if note else ()))
+        return self.native(*finish) if job else self.dev(*finish)
+
+    def inputs(self):
+        slop = self.repo / ".toolchain/sloplang"
+        tools = {"CC": slop / "build/cc", "SLOP": slop / "slop", "SLOPC": slop / "build/slopc"}
+        return [word for name, path in tools.items() for word in ("--input", f"{name}={path}")]
+
+    def native(self, op, *args):
+        done = subprocess.run([self.repo / "yard", op, self.repo / ".yard", self.runs, *args], check=False,
+                              env={"PATH": ""}, cwd="/", input=b"", capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done)
+        return json.loads(done.stdout)
+
+    def test_reconcile_and_adopt_competing_results(self):
+        for name, goal in (("first", "rename it"), ("second", "explain it")):
+            self.result(name, {"source": name + "\n", name: name + "\n"}, "--goal", goal, note="did " + goal,
+                        checkpoint="halfway " + name)
+            self.dev("clean", name)
+        self.dev("combine", "both", "first", "second", fail=True)
+        self.dev("reconcile", "alone", "first", fail=True)
+        self.assertEqual([row["path"] for row in self.dev("queue", "--overlaps")["overlaps"]], ["source"])
+        task = self.dev("reconcile", "merge", "second", "first", "--goal", "one source", "--allow", "notes",
+                        "--allow", "caller")
+        self.assertEqual([check["result"] for check in task["checks"]], [None, None])
+        self.assertIn("merge", self.dev("queue", "--overlaps")["current"]["open"])
+        folder = self.repo.parent / "brief"
+        brief = self.dev("brief", "merge", "--restore", folder)
+        self.assertEqual(brief["workspace"], str(self.runs / "merge/work"))
+        self.assertEqual([(row["path"], [c["change"] for c in row["contributions"]]) for row in brief["contested"]],
+                         [("source", ["edit", "edit"])])
+        self.assertEqual([row["path"] for row in brief["agreed"]], ["first", "second"])
+        self.assertEqual([row["path"] for row in brief["also_granted"]], ["caller", "notes"])
+        self.assertEqual([(c["attempt"], c["goal"], c["note"], c["checks"], c["current"]) for c in brief["contributors"]],
+                         [("first", "rename it", "did rename it", ["passed", "passed"], True),
+                          ("second", "explain it", "did explain it", ["passed", "passed"], True)])
+        self.assertEqual([c["checkpoint_note"] for c in brief["contributors"]], ["halfway first", "halfway second"])
+        self.assertEqual((brief["goal"], brief["adopted_since"]), ("one source", []))
+        page = (folder / "BRIEF.md").read_text()
+        for words in ("> one source", "> did explain it", "`source`: first (edit), second (edit)", "- `notes`"):
+            self.assertIn(words, page)
+        (folder / "BRIEF.md").unlink()
+        self.assertEqual({str(p.relative_to(folder)): p.read_text() for p in folder.rglob("*") if p.is_file()},
+                         {"current/source": "old\n", "before/first/source": "old\n", "before/second/source": "old\n",
+                          "after/first/source": "first\n", "after/first/first": "first\n",
+                          "after/second/source": "second\n", "after/second/second": "second\n"})
+        work = self.runs / "merge/work"
+        (work / "source").write_text("first and second\n")
+        (work / "notes").write_text("new\n")
+        (work / "second").unlink()
+        (work / "scratch").touch()
+        missed = self.dev("finish", "merge", "ready", "--note", "forgot", fail=True)
+        self.assertIn(b'("source")', missed.stderr)
+        self.dev("finish", "merge", "ready", "--output", "source", fail=True)
+        # Files the worker changed but did not mention stay behind.
+        seen = self.dev("preview", "merge", "--output", "source")
+        self.assertEqual([row["path"] for row in seen["not_selected"]], ["notes", "second"])
+        chosen = ("--output", "source", "--output", "notes", "--keep", "second")
+        self.assertEqual(self.dev("preview", "merge", *chosen)["not_selected"], [])
+        (work / "caller").symlink_to("/outside")
+        self.assertIsNone(self.dev("preview", "merge", *chosen)["not_selected"])
+        (work / "caller").unlink()
+        done = self.dev("finish", "merge", "ready", *chosen, "--note", "Both edits fit")
+        self.dev("clean", "merge")
+        self.dev("recheck", "again", "merge")
+        for name in ("merge", "again"):
+            seen = self.dev("review", name)
+            self.assertEqual((seen["reconciliation"], seen["explanation"]), ("merge", "Both edits fit"))
+            self.assertEqual([(row["path"], row["outcome"], row["from"], row["contributors"])
+                              for row in seen["contributions"]],
+                             [("first", "taken", ["first"], ["first"]), ("second", "kept", [], ["second"]),
+                              ("source", "reworked", [], ["first", "second"])])
+            self.assertEqual(([row["path"] for row in seen["extra"]], seen["overridden"]), (["notes"], ["second"]))
+        self.assertEqual([row["path"] for row in self.dev("brief", "again")["extra"]], ["notes"])
+        # The passed reconciliation stands in for its contributors.
+        self.result("third", {"source": "third\n"})
+        self.assertEqual([(row["path"], row["attempts"]) for row in self.dev("queue", "--overlaps")["overlaps"]],
+                         [("first", ["again", "merge"]), ("notes", ["again", "merge"]),
+                          ("source", ["again", "merge", "third"])])
+        self.dev("adopt", "merge")
+        self.dev("undo", "without", "merge")
+        self.assertEqual(self.dev("status", "without")["candidate"], self.seed["snapshot"])
+        self.assertNotEqual(done["candidate"], self.seed["snapshot"])
+
+    def test_late_result_brings_what_overtook_it(self):
+        self.result("first", {"gone": "soon\n"})
+        self.dev("adopt", "first")
+        self.result("late", {"source": "late\n", "drop": None, "same": "same\n", "gone": None}, "--goal", "fix it", note="fixed")
+        self.result("one", {"source": "one\n", "caller": "one\n", "same": "same\n", "gone": None}, "--goal", "rename it")
+        self.dev("adopt", "one")
+        self.result("aside", {"elsewhere": "x\n"}, "--goal", "unrelated")
+        self.dev("adopt", "aside")
+        self.result("two", {"source": "two\n", "test": "two\n"}, "--goal", "test it", note="tested")
+        self.dev("adopt", "two")
+        # The project's own checks have moved on since the late result passed.
+        self.checks[0].write_text(self.checks[0].read_text() + "test -f source\n")
+        self.dev("replay", "moved", "late", fail=True)
+        task = self.dev("reconcile", "join", "late", "--allow", "test")
+        self.assertEqual(sorted(task["allowed"]), ["caller", "drop", "gone", "same", "source", "test"])
+        folder = self.repo.parent / "brief"
+        brief = self.dev("brief", "join", "--restore", folder)
+        self.assertFalse(brief["contributors"][0]["current"])
+        self.assertEqual([(row["attempt"], row["goal"], row["note"],
+                           [(p["path"], p["change"], p["granted"]) for p in row["paths"]])
+                          for row in brief["adopted_since"]],
+                         [("two", "test it", "tested", [("source", "edit", True), ("test", "add", True)]),
+                          ("one", "rename it", None, [("caller", "add", True), ("gone", "delete", True), ("same", "add", True),
+                                                      ("source", "edit", True)])])
+        self.assertEqual([[row["path"] for row in brief[key]] for key in ("contested", "agreed", "present")],
+                         [["source"], ["drop"], ["gone", "same"]])
+        self.assertIn("### two, adopted meanwhile", (folder / "BRIEF.md").read_text())
+        # Before means the bytes this worker saw, not the current ones.
+        self.assertEqual({str(p.relative_to(folder)): p.read_bytes() for p in folder.glob("*/**/*") if p.is_file()},
+                         {"current/source": b"two\n", "current/drop": b"drop\0", "before/late/source": b"old\n",
+                          "before/late/drop": b"drop\0", "after/late/source": b"late\n",
+                          "current/same": b"same\n", "after/late/same": b"same\n",
+                          "before/late/gone": b"soon\n"})
+        work = self.runs / "join/work"
+        (work / "source").write_text("two and late\n")
+        (work / "caller").write_text("adjusted\n")
+        seen = self.dev("preview", "join", "--output", "source")
+        self.assertEqual([row["path"] for row in seen["not_selected"]], ["caller"])
+        done = self.dev("finish", "join", "ready", "--output", "source", "--output", "caller", "--note", "Still applies")
+        self.assertEqual((done["status"], done["deletions"]), ("passed", ["drop"]))
+        self.dev("adopt", "join")
+        self.assertEqual(self.dev("reconcile", "same", "late", "join", fail=True).stdout, b"")
+
+    def test_a_wide_adoption_leaves_room_for_the_answer(self):
+        self.result("late", {"source": "late\n"})
+        long = [f"{i:02}{'x' * 200}" for i in range(45)]
+        self.result("wide", {"source": "wide\n", **{name: "" for name in long}})
+        self.dev("adopt", "wide")
+        task = self.dev("reconcile", "join", "late", "--allow", long[0])
+        self.assertEqual(sorted(task["allowed"]), [long[0], "source"])
+        granted = {row["path"]: row["granted"] for row in self.dev("brief", "join")["adopted_since"][0]["paths"]}
+        self.assertEqual({path for path, given in granted.items() if given}, {"source", long[0]})
+        # A large late result needs the room for its own paths.
+        many = [f"{i:03}{'y' * 180}" for i in range(125)]
+        self.result("large", {"source": "large\n", **{name: "" for name in many}})
+        self.result("next", {"source": "next\n", **{f"{i}{'z' * 200}": "" for i in range(30)}})
+        self.dev("adopt", "next")
+        task = self.dev("reconcile", "fits", "large")
+        self.assertEqual(sorted(task["allowed"]), sorted([*many, "source"]))
+        (self.runs / "fits/work/source").write_text("both\n")
+        self.assertEqual(self.dev("finish", "fits", "ready", "--output", "source", "--note", "n" * 4096)["status"],
+                         "passed")
+
+    def test_brief_follows_combined_and_replayed_results(self):
+        self.result("a", {"a": "a\n"}, "--goal", "write a", note="wrote a")
+        self.result("b", {"b": "b\n"}, note="wrote b")
+        self.result("c", {"c": "c\n"}, "--goal", "write c", note="wrote c")
+        self.result("late", {"a": "late\n"}, "--goal", "write a again", note="wrote it")
+        both = self.dev("combine", "both", "a", "b")
+        self.dev("check", "ab", "both", "--trust", both["candidate"])
+        self.dev("adopt", "ab")
+        self.dev("replay", "moved", "c")
+        self.result("rival", {"c": "rival\n"})
+        self.dev("reconcile", "merge", "late", "moved", "rival")
+        brief = self.dev("brief", "merge")
+        said = [{"attempt": "a", "goal": "write a", "note": "wrote a"},
+                {"attempt": "b", "goal": None, "note": "wrote b"}]
+        self.assertEqual([(row["attempt"], row["goal"], row["sources"]) for row in brief["adopted_since"]],
+                         [("ab", None, said)])
+        self.assertEqual({row["attempt"]: (row["goal"], row["sources"]) for row in brief["contributors"]},
+                         {"late": ("write a again", []), "rival": (None, []),
+                          "moved": ("write c", [{"attempt": "c", "goal": "write c", "note": "wrote c"}])})
+        # An adopted undo removed the work its source describes.
+        self.dev("undo", "back", "ab")
+        self.dev("adopt", "back")
+        folder = self.repo.parent / "brief"
+        self.dev("reconcile", "again", "late", "c")
+        brief = self.dev("brief", "again", "--restore", folder)
+        self.assertEqual([(row["attempt"], row["sources"]) for row in brief["adopted_since"]],
+                         [("back", [{**row, "undone": True} for row in said]), ("ab", said)])
+        page = (folder / "BRIEF.md").read_text()
+        self.assertEqual([page.count(words) for words in ("Undoes `a`", "Undoes `b`", "From `a`")], [1, 1, 1])
+
+    def test_brief_shows_every_name_exactly(self):
+        names = ["<!-- x", "[id]", "a\nb", "a\tb", "a``b", "`c", "__init__"]
+        for name in ("one", "two"):
+            self.result(name, {path: name for path in names})
+        self.dev("reconcile", "merge", "one", "two")
+        folder = self.repo.parent / "brief"
+        self.dev("brief", "merge", "--restore", folder)
+        text = (folder / "BRIEF.md").read_text()
+        for shown in ("`<!-- x`", "`[id]`", '`"a\\nb"`', '`"a\\tb"`', "```a``b```", "`` `c ``", "`__init__`"):
+            self.assertIn(f"\n- {shown}: one (add), two (add)", text)
+
+    def test_brief_export_is_whole_or_absent(self):
+        for name in ("a", "b"):
+            self.result(name, {"source": name})
+        self.dev("reconcile", "merge", "a", "b")
+        folder = self.repo.parent / "brief"
+        self.dev("brief", "merge", "--restore", self.runs / "inside", fail=True)
+        self.dev("brief", "a", fail=True)
+        blob = self.repo / ".yard/blobs" / hashlib.sha256(b"b").hexdigest()
+        blob.rename(folder)
+        self.assertIn(b"after/b", self.dev("brief", "merge", "--restore", self.repo.parent / "new", fail=True).stderr)
+        self.assertEqual([p.name for p in self.repo.parent.iterdir() if "brief" in p.name or p.name == "new"], ["brief"])
+        folder.rename(blob)
+        self.dev("brief", "merge", "--restore", folder)
+        self.assertEqual((folder / "after/b/source").read_text(), "b")
+        self.dev("brief", "merge", "--restore", folder, fail=True)
+
+    def test_reconcile_accepts_only_local_results(self):
+        self.result("mine", {"source": "mine\n"})
+        self.result("aside", {"drop": "aside\n"})
+        here = "yard/" + self.seed["id"]
+        self.result("foreign", {"source": "foreign\n"}, job=("other", self.seed["snapshot"]))
+        self.result("github", {"source": "github\n"}, job=("yard/github/" + self.seed["id"], self.seed["snapshot"]))
+        # The job names a real decision, but the work began somewhere else.
+        elsewhere = self.dev("status", "aside")["candidate"]
+        self.result("moved", {"source": "moved\n"}, job=(here, elsewhere))
+        both = self.dev("combine", "both", "mine", "aside")
+        self.assertEqual(both["status"], "unverified")
+        self.dev("start", "broken", "--allow", "fail")
+        (self.runs / "broken/work/fail").touch()
+        self.dev("finish", "broken", "ready", "--output", "fail", fail=True)
+        for name in ("foreign", "github", "moved", "both", "broken"):
+            with self.subTest(member=name):
+                self.assertIn(b"not a passing local result", self.dev("reconcile", "bad", "mine", name, fail=True).stderr)
+        self.assertFalse((self.runs / "bad").exists())
+        # A native request cannot carry them past the helper either.
+        checks = [word for program in self.checks for word in ("--check", program)]
+        for name in ("github", "moved"):
+            with self.subTest(native=name):
+                task = "with-" + name
+                self.native("reconcile", task, here, self.seed["snapshot"], "mine", name, *checks, *self.inputs())
+                self.dev("checkpoint", task)
+                (self.runs / task / "work/source").write_text("both\n")
+                answer = (task, "ready", "--output", "source", "--note", "both")
+                for args in (("finish", *answer), ("resume", "next", task)):
+                    self.assertIn(b"not a local result", self.dev(*args, fail=True).stderr)
+                self.native("finish", *answer)
+                for args in (("adopt", task), ("recheck", "next", task), ("reconcile", "next", task, "aside")):
+                    self.assertIn(b"not a local result", self.dev(*args, fail=True).stderr)
+        rebind = [word for program in self.checks for word in ("--rebind", program)]
+        self.native("replay", "laundered", "github", here, self.seed["snapshot"], *rebind, *self.inputs())
+        for args in (("adopt", "laundered"), ("recheck", "next", "laundered"), ("reconcile", "next", "mine", "laundered")):
+            self.assertIn(b"GitHub result", self.dev(*args, fail=True).stderr)
+        self.assertEqual(self.dev("current"), self.seed)
+
+    def test_help_for_one_operation(self):
+        for args in (("reconcile", "--help"), ("brief", "name", "-h")):
+            done = self.run_dev(*args)
+            self.assertEqual((done.returncode, done.stderr), (0, b""))
+            self.assertIn(f"./dev {args[0]} NAME".encode(), done.stdout)
+            self.assertNotIn(b"compiler", done.stdout)
+        self.assertIn(b"--template", self.run_dev("create", "--help").stdout)
+        self.assertIn(b"unknown operation 'reconcil'", self.dev("reconcil", "a", fail=True).stderr)
+
+    def test_reconciliation_goes_stale_with_its_decision(self):
+        for name in ("a", "b", "other"):
+            self.dev("start", name, "drop" if name == "other" else "source")
+            (self.runs / name / "work" / ("drop" if name == "other" else "source")).write_text(name)
+            self.dev("finish", name)
+        self.dev("reconcile", "merge", "a", "b")
+        self.dev("finish", "merge", "ready", "--keep", "source", "--note", "neither", fail=True)
+        (self.runs / "merge/work/source").write_text("ab")
+        self.dev("finish", "merge", "ready", "--output", "source", "--note", "both")
+        self.dev("adopt", "other")
+        self.dev("undo", "back", "other")
+        self.assertEqual(self.dev("adopt", "back")["snapshot"], self.seed["snapshot"])
+        self.dev("adopt", "merge", fail=True)
+        # The files are back, so nothing competes. Moving it is enough.
+        self.dev("reconcile", "over", "merge", fail=True)
+        self.dev("replay", "fresh", "merge")
+        moved, original = self.dev("review", "fresh"), self.dev("review", "merge")
+        self.assertEqual(moved["reconciliation"], "merge")
+        for key in ("contributions", "explanation", "extra", "overridden"):
+            self.assertEqual(moved[key], original[key])
+        self.dev("brief", "fresh", fail=True)
+        self.dev("adopt", "fresh")
+
     def test_replay_then_selective_undo(self):
         for name in ("source", "drop"):
             self.dev("start", name, name)

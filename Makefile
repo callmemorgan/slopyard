@@ -64,8 +64,9 @@ yard-run: native/run.c native/session.c native/check.c native/dirs.h native/run.
 check: check-snapshots check-agents check-loss check-backup
 
 # Both verifier directories build their own runner. Split the independent
-# suites across the two worker slots in tests/check-{snapshots,agents}.
-.PHONY: check-files check-inventory check-runner check-transfers check-portable
+# suites across the worker slots in tests/check-{snapshots,agents}, which
+# have 30 seconds each.
+.PHONY: check-files check-inventory check-runner check-transfers check-portable check-decisions
 check-snapshots: check-stores check-files
 check-files: check-inventory
 	$(PYTHON) tests/roundtrip.py
@@ -85,7 +86,7 @@ check-private: all
 	$(PYTHON) tests/github.py GitHub.test_private_version_is_absent_from_publication_and_runner_backups
 	$(PYTHON) tests/projects.py ExternalProject.test_private_profile_offline_compose_and_source_rollback
 
-check-agents: check-runner check-transfers
+check-agents: check-runner check-transfers check-decisions
 check-runner: all
 	$(PYTHON) tests/attempts.py
 	CC="$(CC)" YARD_TEST_CFLAGS="$(CPPFLAGS) $(CRYPTO_CFLAGS) $(CFLAGS)" \
@@ -99,6 +100,9 @@ check-transfers: check-portable
 	$(PYTHON) tests/combine.py
 	$(PYTHON) tests/offer.py
 	PYTHON="$(PYTHON)" bash tests/slop-attempts.sh "$(SLOP_DIR)"
+
+check-decisions: all
+	$(PYTHON) tests/reconcile.py
 
 check-inspect: check-inventory check-portable
 check-inventory: all
