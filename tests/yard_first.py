@@ -16,6 +16,59 @@ TEMPLATE = b"EXAMPLE=\n"
 PIN = hashlib.sha256(TEMPLATE).hexdigest()
 
 
+# Run the helper unchanged, but report each name it adds and each sync. One
+# numbered sync can fail. Native programs do their own syncing elsewhere.
+WATCHER = r"""
+import errno, json, os, runpy, sys
+log, refuse, tool, *args = sys.argv[1:]
+events, real, count = open(log, "x"), os.fsync, 0
+
+def report(*event):
+    print(json.dumps(event), file=events, flush=True)
+
+def identity(info):
+    return [info.st_dev, info.st_ino]
+
+def fsync(fd):
+    global count
+    count += 1
+    if count == int(refuse):
+        raise OSError(errno.EIO, "refused by the test")
+    real(fd)
+    report("sync", identity(os.fstat(fd)))
+
+def watched(call, position):
+    def run(*names, **options):
+        call(*names, **options)
+        path = os.path.abspath(names[position])
+        report("name", identity(os.stat(os.path.dirname(path))), identity(os.lstat(path)), path)
+    return run
+
+os.fsync = fsync
+os.mkdir, os.link, os.rename = watched(os.mkdir, 0), watched(os.link, 1), watched(os.rename, 1)
+sys.argv, sys.path[0] = [tool, *args], os.path.dirname(tool)
+runpy.run_path(tool, run_name="__main__")
+"""
+
+
+def watch(log, tool, *args, refuse=0, **options):
+    """Return a finished command with its names and syncs in order."""
+    result = subprocess.run([sys.executable, "-B", "-c", WATCHER, log, str(refuse), str(tool), *map(str, args)],
+                            capture_output=True, timeout=60, **options)
+    return result, [json.loads(line) for line in Path(log).read_text().splitlines()]
+
+
+def at_risk(events):
+    """List surviving names that a power loss could still remove or leave without their contents."""
+    paths = []
+    for i, (kind, folder, *rest) in enumerate(events):
+        if kind == "name" and os.path.lexists(rest[1]):
+            before, after = ([e[1] for e in part if e[0] == "sync"] for part in (events[:i], events[i:]))
+            if folder not in after or (os.path.isfile(rest[1]) and rest[0] not in before):
+                paths.append(rest[1])
+    return paths
+
+
 class ProjectCase(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -398,6 +451,30 @@ class LocalProject(ProjectCase):
         self.dev("current", project=self.site / "bad.json", fail=True)
         self.assertEqual(self.dev("current")["id"], seed["id"])
         self.assertFalse(self.witness.exists())
+
+    def test_creation_syncs_every_name_before_success(self):
+        def create(site, log, **options):
+            return watch(self.tmp / log, self.tools / "dev", "create", site, *self.flags,
+                         cwd=self.tmp, env={"PATH": ""}, **options)
+        result, events = create(self.site, "events")
+        self.assertEqual((result.returncode, result.stderr), (0, b""), result)
+        runner, profile = str(self.site / "runner"), str(self.site / "project.json")
+        names = [event[3] for event in events if event[0] == "name"]
+        self.assertLess(names.index(str(self.site)), names.index(runner))
+        self.assertEqual(at_risk(events), [])
+        # A profile must never outlive the runner that it names.
+        last = next(i for i, event in enumerate(events) if event[0] == "name" and event[3] == profile)
+        self.assertNotIn(runner, at_risk(events[:last]))
+        self.assertEqual(self.dev("current")["id"], json.loads(result.stdout)["id"])
+        syncs = sum(event[0] == "sync" for event in events)
+        self.assertGreater(syncs, 0)
+        for i in range(1, syncs + 1):
+            with self.subTest(sync=i):
+                result, _ = create(self.tmp / f"refused-{i}", f"events-{i}", refuse=i)
+                self.assertEqual((result.returncode, result.stdout), (1, b""), result)
+                self.assertIn(b"refused by the test", result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+        self.assertFalse(list(self.tmp.glob(".yard-create-*")))
 
     def test_concurrent_creation_never_replaces_a_winner(self):
         def create(_):

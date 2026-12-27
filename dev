@@ -913,6 +913,8 @@ def storage_report(filename=None):
     """Count stored files by class, optionally against a private log of earlier reports."""
     if filename is None:
         return record("usage")
+    from yard_project import sync_directory
+
     path = handoff_path(filename, *(() if PROJECT else (ROOT,)))
     report = record("usage")
     time = "%Y-%m-%dT%H:%M:%SZ"
@@ -953,6 +955,8 @@ def storage_report(filename=None):
             except OSError:
                 log.truncate(len(data))
                 raise
+    # An existing log needs this too. Its first writer may have stopped before syncing the name.
+    sync_directory(path.parent)
     return {**report, "log": {"at": entry["at"], "entries": len(past) + 1, "since_first": since[0],
                               "since_previous": since[1]}}
 

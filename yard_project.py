@@ -123,6 +123,15 @@ def load(filename, *, needs_checks):
     return Project(root, git, runner, checks, inputs, pins, seconds, policy)
 
 
+def sync_directory(path):
+    """Keep the names in a directory through a power loss. Syncing a file covers only its contents."""
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def create(args, yard, command="./dev"):
     """Prepare a local project beside the destination, then publish its profile last."""
     parser = argparse.ArgumentParser(prog=command + " create", allow_abbrev=False)
@@ -163,8 +172,11 @@ def create(args, yard, command="./dev"):
     with tempfile.TemporaryDirectory(dir=site.parent, prefix=".yard-create-") as temporary:
         staging = Path(temporary)
         profile = staging / "project.json"
-        profile.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        profile.chmod(0o600)
+        with profile.open("x", encoding="utf-8") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(json.dumps(data, indent=2) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
         (staging / "runner").mkdir(mode=0o700)
         project = load(profile, needs_checks=True)
         store = project.runner / "store"
@@ -174,5 +186,8 @@ def create(args, yard, command="./dev"):
         # Never replace an existing destination, even an empty directory.
         site.mkdir(mode=0o700)
         project.runner.rename(site / "runner")
+        sync_directory(site)
         os.link(profile, site / "project.json")
+        sync_directory(site)
+    sync_directory(site.parent)
     return {**decision, "project": str(site), "profile": str(site / "project.json")}

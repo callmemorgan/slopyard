@@ -15,6 +15,7 @@ import time
 import unittest
 
 from backup import ROOT, YARD, record, run, tree
+from yard_first import at_risk, watch
 
 LIST = ("objects", "bytes")
 
@@ -384,6 +385,25 @@ class Log(unittest.TestCase):
         # Accounting works while the source folder and checker are away.
         (self.root / "site-source").rename(self.root / "away")
         self.assertEqual(self.usage()["source"], last["source"])
+
+    def test_a_log_and_its_name_are_synced_before_success(self):
+        def log(events, **options):
+            return watch(self.root / events, ROOT / "dev", "--project", self.site, "usage", "--log", self.log,
+                         cwd=self.root, env={"PATH": "", "SLOP_DIR": "/"}, **options)
+        folder = self.root.stat()
+        for i in (1, 2):
+            result, events = log(f"events-{i}")
+            self.assertEqual((result.returncode, result.stderr), (0, b""), result)
+            self.assertEqual(json.loads(result.stdout)["log"]["entries"], i)
+            self.assertEqual([e[3] for e in events if e[0] == "name"], [str(self.log)] if i == 1 else [])
+            self.assertEqual(at_risk(events), [])
+            # The writer of the first entry may have stopped before this step.
+            self.assertEqual(events[-1], ["sync", [folder.st_dev, folder.st_ino]])
+        # A refused directory sync is an error. The whole entry stays usable.
+        result, _ = log("refused", refuse=2)
+        self.assertEqual((result.returncode, result.stdout), (1, b""), result)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertEqual(self.usage("--log", self.log)["log"]["entries"], 4)
 
     def test_refuse_unsafe_foreign_and_damaged_logs(self):
         self.usage("--log", self.log)
