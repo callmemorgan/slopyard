@@ -1,5 +1,7 @@
 # Inspect a runner for recovery
 
+Use the [live work queue](queue.md) to observe tasks while workers are active.
+
 Milestone 3a.1 gives a replacement worker a way to check what survived.
 It answers three separate questions.
 
@@ -39,8 +41,9 @@ plaintext scratch files, and reports contain local attempt names and IDs.
 | 2 | One JSON line. Review `ambiguous` and `required` before relying on the copy. The project helper also uses 2 for an absent compiler pin or source. |
 | 1 | No inventory on stdout. The arguments, expected generation, layout, record or object verification failed. Read stderr for the failing reference. |
 
-An attempt marker without a record could be a rejected start or a lost
-report. Both leave the same bytes. An unreferenced marker appears in
+An attempt marker without a record could be a rejected request from an
+older runner, an interrupted first write or a lost report. These leave the
+same bytes. An unreferenced marker appears in
 `ambiguous` and makes the result incomplete. A referenced missing record
 is a hard failure. So is a missing record alongside a work, check or
 restore staging directory. The runner writes the record before creating
@@ -64,14 +67,29 @@ guess the contents of a lost record.
   `checkpoint` and the original `resumed_from` checkpoint. Parent and
   child can both have advanced since the resume. Yard checks every parent
   edge, rejects cycles and verifies both checkpoint references.
+- For a [reconciliation](reconciliation.md) it recomputes the starting tree
+  and requires an outcome for every contribution.
+- For each [combined proposal](combination.md) the report lists
+  `members` with their names and evidence digests. Inspection checks
+  every contributor, follows branching dependencies and reconstructs
+  the exact grant, selected changes and proposed snapshot. It writes
+  nothing to the store and runs no checks.
 - Each namespace counts distinct referenced `blobs`. Its `bytes` counts
   each included manifest and referenced blob once, excluding runner
   metadata and filesystem overhead. `loose_blobs` and
   `unreferenced_snapshots` count excluded objects. These counts confer no
   permission to delete anything.
+- Every scan validates the identity and structure of each required
+  manifest. It verifies link targets at every referring path, including
+  when the same bytes are also a regular file. It collects a distinct
+  set of referenced payload IDs per store and checks all those bytes
+  before returning a report. No cache survives the command. A matching
+  source blob never substitutes for a missing or damaged checkpoint.
 - `attempts` contains names, record digests, statuses, source and recovery
-  references, parent names and ordered checker `pins`. Notes, file contents,
-  job labels and absolute checker paths stay out of the report.
+  references, parent names and ordered checker `pins`. For declared
+  [verification inputs](evidence.md) it includes names, SHA-256 values
+  and executable bits. Notes, file contents, job labels and absolute
+  program and input paths stay out of the report.
 - `checkers` reports whether each pinned SHA-256 has matching program bytes
   in the source blob store (`stored`) and whether a source manifest names
   them (`referenced`). A loose copy may be present today without being

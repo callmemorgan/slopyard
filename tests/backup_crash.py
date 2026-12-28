@@ -103,6 +103,29 @@ class BackupCrash(unittest.TestCase):
         env = {"IO": str(ROOT / "yard-io"), "STOP": stop, **extra}
         self.cli(*args, fail=True, yard=self.bin / "yard", env=env)
 
+    def test_interrupted_pack_transfer_preserves_the_previous_generation(self):
+        self.call("backup", self.vault, "--incremental")
+        target = self.root / "peer"
+        self.cli("transfer", self.vault, self.ga, target)
+        (self.runs / "w/work/file").write_text("second checkpoint\n")
+        self.call("checkpoint", "w")
+        gb = self.call("backup", self.vault, "--incremental")["generation"]
+        pack = self.root / "delivery.pack"
+        self.stopped("pack-write:before", "pack", self.vault, self.ga, gb, pack)
+        self.assertFalse(pack.exists())
+        self.stopped("pack-write:after", "pack", self.vault, self.ga, gb, pack)
+        shutil.rmtree(self.vault)
+        shutil.rmtree(self.site)
+        args = ("unpack", pack, gb, target)
+        for stop in ("pool-put:after", "pool-index:after", "pool-publish:before"):
+            self.stopped(stop, *args)
+            self.assertEqual(visible(target), [self.ga])
+            self.cli("verify-backup", target, self.ga)
+        self.stopped("pool-publish:after", *args)
+        self.assertEqual(visible(target), sorted([self.ga, gb]))
+        self.assertEqual(json.loads(self.cli(*args))["status"], "existing")
+        self.cli("verify-backup", target, gb)
+
     def restore(self, dest, generation=None, **kw):
         raw = self.cli("restore-runner", self.vault, generation or self.ga, dest, **kw)
         return json.loads(raw) if raw else None

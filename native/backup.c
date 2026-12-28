@@ -83,6 +83,7 @@ int yard_vault(const char *path, const char *store, const char *runs, bool creat
         check_location(store, parent, true);
         check_location(runs, parent, true);
         check_parent(fd);
+        outside_private(fd);
         if (exists(fd, POOL))
             errx(1, "cannot nest vaults in an incremental vault");
         if (create)
@@ -99,7 +100,7 @@ int yard_vault(const char *path, const char *store, const char *runs, bool creat
     return dir;
 }
 
-static int destination(const char *path, const char *vault, const char **leaf)
+int yard_destination(const char *path, const char *vault, const char **leaf)
 {
     char *copy = strdup(path);
     if (!copy)
@@ -113,8 +114,9 @@ static int destination(const char *path, const char *vault, const char **leaf)
     if (vault)
         check_location(vault, parent, true);
     check_parent(dir);
+    outside_private(dir);
     if (exists(dir, POOL))
-        errx(1, "cannot install a runner inside an incremental vault");
+        errx(1, "choose a destination outside the vault");
     free(copy);
     if (exists(dir, *leaf))
         errx(1, "restore destination already exists");
@@ -177,7 +179,7 @@ static void header(char *data, char id[65])
 
 /* Storage paths consist solely of short ASCII components. Never put
  * source filenames into this protocol. They live inside v1 objects. */
-static void member(char *line, int store, int runs, int out)
+static void member(char *line, int store, int runs, int out, struct yard_writes *writes)
 {
     char *end = strchr(line, ' ');
     if (!end || (end-line) % 2 || end-line > 510)
@@ -223,7 +225,7 @@ static void member(char *line, int store, int runs, int out)
             err(1, "create attempt directory");
         to = directory(out, path);
     }
-    yard_member(from, leaf, to, leaf, size, end+1);
+    yard_member(from, leaf, to, leaf, size, end+1, writes);
     if (to >= 0) {
         /* The marker sorts before the state. Sync each attempt after its
          * last entry. The shared store directories are synced in bulk. */
@@ -277,6 +279,7 @@ static void members(const char *prefix, int store, int runs, int dest, FILE *rea
         match(readback, prefix, HEADER);
     if (writeout && fwrite(prefix, 1, HEADER, writeout) != HEADER)
         err(1, "write backup header");
+    struct yard_writes *writes = dest >= 0 ? yard_begin_writes() : NULL;
     char line[1024];
     while (fgets(line, sizeof line, stdin)) {
         size_t n = strlen(line);
@@ -287,12 +290,13 @@ static void members(const char *prefix, int store, int runs, int dest, FILE *rea
         if (writeout && fwrite(line, 1, n, writeout) != n)
             err(1, "write backup inventory");
         line[n-1] = 0;
-        member(line, store, runs, dest);
+        member(line, store, runs, dest, writes);
     }
     if (ferror(stdin))
         err(1, "read backup inventory");
     if (readback && (fgetc(readback) != EOF || ferror(readback) || fclose(readback)))
         errx(1, "unexpected data in backup manifest");
+    yard_finish_writes(writes);
     if (writeout)
         seal(writeout);
 }
@@ -324,7 +328,7 @@ static void prepare(int argc, char **argv, bool restore)
     char prefix[HEADER], id[65], token[TOKEN+1];
     if (!strcmp(argv[1], "restore-pool")) {
         const char *leaf;
-        parent = destination(argv[4], argv[2], &leaf);
+        parent = yard_destination(argv[4], argv[2], &leaf);
         int vault = directory(AT_FDCWD, argv[2]);
         int out = stage(parent, true, token);
         yard_pool_restore(vault, argv[3], out);
@@ -340,7 +344,7 @@ static void prepare(int argc, char **argv, bool restore)
         const char *leaf;
         if (strcmp(argv[3], id))
             errx(1, "different generation");
-        parent = destination(argv[4], argv[2], &leaf);
+        parent = yard_destination(argv[4], argv[2], &leaf);
         int vault = directory(AT_FDCWD, argv[2]);
         int root = directory(vault, id);
         readback = stored_manifest(root);
@@ -352,6 +356,7 @@ static void prepare(int argc, char **argv, bool restore)
         store = directory(AT_FDCWD, argv[2]);
         runs = directory(AT_FDCWD, argv[3]);
         parent = yard_vault(argv[4], argv[2], argv[3], true);
+        outside_private(parent);
         if (flock(parent, LOCK_SH) < 0 || exists(parent, POOL))
             errx(1, "use --incremental for an incremental vault");
         if (exists(parent, id)) {
@@ -375,7 +380,7 @@ static void publish(char **argv, bool restore)
     const char *leaf = argv[3];
     char name[sizeof(RESTORE) + TOKEN];
     stage_name(name, restore ? argv[3] : argv[4], restore);
-    int parent = restore ? destination(argv[2], NULL, &leaf) : directory(AT_FDCWD, argv[2]);
+    int parent = restore ? yard_destination(argv[2], NULL, &leaf) : directory(AT_FDCWD, argv[2]);
     int dir = directory(parent, name);
     struct stat st;
     if (fstat(dir, &st) || st.st_uid != geteuid() || (st.st_mode & 077))
@@ -419,10 +424,42 @@ bool yard_publish(int parent, const char *name, const char *leaf, bool restore)
     return !rc;
 }
 
+/* Assemble an entire selected vault beside a new destination. Slop
+ * authorizes the final rename only after re-reading every staged index. */
+static void vault_copy(char **argv)
+{
+    const char *leaf;
+    int parent = yard_destination(argv[3], argv[2], &leaf);
+    if (!strcmp(argv[1], "backup-vault-plan")) {
+        puts("ok");
+    } else if (!strcmp(argv[1], "backup-vault-stage")) {
+        char nonce[33];
+        int dir = yard_stage(parent, true, nonce);
+        close(dir);
+        sync_dir(parent);
+        puts(nonce);
+    } else {
+        char name[sizeof(RESTORE) + TOKEN];
+        stage_name(name, argv[4], true);
+        int dir = directory(parent, name);
+        struct stat st;
+        if (fstat(dir, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || !exists(dir, POOL))
+            errx(1, "expected a private vault stage");
+        sync_dir(dir);
+        close(dir);
+        yard_publish(parent, name, leaf, true);
+        puts("ok");
+    }
+    close(parent);
+}
+
 int yard_backup(int argc, char **argv)
 {
     umask(0077);
-    if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage") ||
+    if ((argc == 4 && (!strcmp(argv[1], "backup-vault-plan") || !strcmp(argv[1], "backup-vault-stage"))) ||
+        (argc == 5 && !strcmp(argv[1], "backup-vault-publish")))
+        vault_copy(argv);
+    else if (!strcmp(argv[1], "backup-stage") || !strcmp(argv[1], "restore-stage") ||
         !strcmp(argv[1], "restore-pool"))
         prepare(argc, argv, argv[1][0] == 'r');
     else if (argc == 3 && !strcmp(argv[1], "backup-check")) {

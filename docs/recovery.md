@@ -1,5 +1,13 @@
 # Backing up and moving a runner
 
+If a machine is gone, build Yard [from the source kit](installation.md#build-from-the-source-kit)
+and start at [Restore in a new location](#restore-in-a-new-location).
+
+[Private configuration vaults](private.md) move separately with
+`yard private transfer`. Keep their keys and trusted version IDs
+independent of the plaintext runner backup. Recover their files with
+[`yard private restore`](private.md#choose-source-and-configuration-independently).
+
 Milestone 3a.2 lets a new worker use a checkpoint or candidate on another
 Linux installation. Keep the [store and runner](inspection.md) together.
 The project can carry the full Slop source in its own store. The machine
@@ -8,6 +16,8 @@ programs it is willing to run.
 
 For repeated backups, see [incremental transfer and retention](incremental.md).
 Both layouts use the same generation IDs, verification and restore commands.
+Before relying on a second installation, [rehearse a handoff](machine-recovery.md)
+with disposable keys, a paused worker and a small update to verify on return.
 
 ## Save one generation
 
@@ -40,6 +50,12 @@ decision back to seed, and all checkpoints referenced by `checkpoint` or
 edits, loose blobs, obsolete checkpoints, orphan decisions, temporary
 files, live directories, installed tools and external receipts stay out.
 Use a dedicated store and separately encrypted media where appropriate.
+
+Keep a recovery kit with what the vault leaves out. Include the Yard
+source kit, the project profile, its check programs and inputs, and any
+private vault. Add a card with the expected generation, the private
+version ID and a pointer to this page. List every file in one checksum
+file. Store the age identity separately.
 
 The vault can be an existing directory or a new directory under an
 existing parent. Keep it outside both roots. The format needs a Linux
@@ -104,6 +120,15 @@ array describes unfinished attempts at the time of backup.
 | `preparing` | `retry` the recorded preparation, or `abandon` it before starting another attempt. |
 | `checking` | `retry` the whole suite on the frozen candidate, or `abandon` and recheck at new paths. |
 
+Before resuming, read the old worker's `checkpoint_note` with `status`.
+Once the replacement has started, close the old attempt. Its checkpoint
+stays, and later restores no longer list it as pending.
+
+```sh
+./yard status "$store" "$runs" original
+./yard finish "$store" "$runs" original interrupted --note 'resumed as replacement'
+```
+
 ## Interrupted copies
 
 Backup verifies the generation on the source, in staging and again on
@@ -166,6 +191,12 @@ the recorded paths and pins. A missing or changed program at execution is
 It cannot be mixed with `--rebind`. Every fresh result has its own attempt
 name. Historical evidence stays unchanged.
 
+For [declared verification files](evidence.md), repeat
+`--input NAME=/new/file` for every input to change locations. Inspection
+lists their names and digests. Bring those files to the replacement
+installation separately. A new suite selected by `recheck --check`
+needs its complete input declarations too.
+
 Retrying an interrupted preparation with the original request must match
 the stored paths and pins, even for two different paths with identical
 bytes. A retry uses the original checkpoint if the parent has since moved.
@@ -175,6 +206,10 @@ attempt and then `recheck` under a new name. See the
 [attempt protocol](milestone-2.md#recovery-rules).
 
 ## Recover the compiler used by Yard
+
+This section is for Yard's own project. On any other project
+`./dev --runner` reports `compiler-pin-missing` and refuses to resume.
+Use `./dev --project` with a [profile](projects.md#restore-and-continue) there.
 
 Use a built, trusted project installation. The optional Python helper reads
 `slop.snapshot` from the selected Yard source, independent of changes in the
@@ -222,6 +257,8 @@ freshness checks.
 
 The helper supplies the current project's two check programs on resume,
 recheck, replay and undo. Each must match the saved digest in order.
+If the programs have changed, `./dev recheck NEW PREVIOUS --refresh-checks`
+[checks a frozen result](evidence.md#relocate-or-upgrade) with today's.
 Adoption still requires a passing record from the current paths, the
 expected decision and the applicable [project rules](development.md).
 For GitHub imports use [explicit candidate trust](github.md).

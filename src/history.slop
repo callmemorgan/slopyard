@@ -50,7 +50,7 @@ pub fn entry(data:Bytes,start:usize)->Entry = {
   Entry(data[start..start+1],data[start+2..space],data[space+1..end],end+1)
 }
 
-fn describe(dst:Buffer,item:Entry)->Unit = {
+pub fn describe(dst:Buffer,item:Entry)->Unit = {
   if item.path=="" {
     buf_append(dst,"null")
     return ()

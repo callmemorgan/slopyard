@@ -1,5 +1,8 @@
 # Replay and undo
 
+When several results share a starting point and none has been selected,
+[combine them](combination.md) for a single review and adoption.
+
 Two passing attempts may disagree without touching the same files. Yard
 can try one answer on top of the other. It checks the resulting files in
 fresh directories and leaves [adoption](adoption.md) to the runner.
@@ -56,6 +59,10 @@ successful case, selective undo and a conflict inside an added directory.
 
 ## Bring in an external proposal
 
+For a contribution from another Yard runner, an [offer](offers.md)
+transports the selected changes and creates a local proposal without
+importing either of the sender's snapshots.
+
 ```text
 yard propose STORE RUNS NAME JOB BASE BEFORE AFTER --allow PATH ... [--note TEXT]
 yard recheck STORE RUNS CHECKED NAME --check PROGRAM ...
@@ -82,7 +89,7 @@ the runner's access. Only a passed result can be adopted.
 - At every changed path the target must match the expected prior entry
   exactly, including absence, kind, executable bit and content ID. An
   overlap stops the operation and reports the path in hex. There is no
-  line merge. The snapshot installer rejects an invalid tree, such as removing
+  line merge. [Reconcile](reconciliation.md) the result with the target instead. The snapshot installer rejects an invalid tree, such as removing
   a directory that gained an unrelated child.
 - The new attempt inherits the source's checker list and pinned program
   digests. It reruns every check against the combined snapshot. A bare
@@ -91,7 +98,9 @@ the runner's access. Only a passed result can be adopted.
   project suites. [Relocation](recovery.md) uses `--rebind` to supply
   matching executable bytes at new paths. A change in a pinned program
   calls for a fresh check.
-- A conflict before the attempt is recorded yields no verdict. A frozen
+- A conflict before the attempt is recorded yields no verdict and leaves
+  a new attempt name available. Inspect and backup still see the same
+  runner generation. A frozen
   attempt interrupted during checks can continue with `retry`. Check
   `status` after a lost reply. The private record format for derived
   attempts is `yard-derived-v1`. Existing attempts and snapshot v1

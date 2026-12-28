@@ -1,10 +1,11 @@
-// Read-only what-if accounting for a stopped incremental vault. The
-// simulated keep set has no effect on which generations must verify.
-use std.tree.{tree_is,EntryKind}
+// Retention always verifies the whole stopped vault. A new copy
+// requires only the explicitly selected, independently readable IDs.
+use std.tree.{tree_is,EntryKind,trim_slashes}
 use history.{valid_id}
 use inventory.{children,stage}
 use catalog.{first,item,decimal}
-use backup.{read_generation}
+use backup.{read_generation,send,token,restore_stage}
+use projection.{sorted}
 use host.{invoke}
 use attempt_json.{quote}
 
@@ -146,4 +147,92 @@ pub fn retention(vault:Bytes)->Result[Bytes,Bytes] = {
   summary(dst,reach,pool)?
   buf_append(dst,"}\n")
   Ok(buf_take_bytes(dst))
+}
+
+// Count the union once, even when several generations have an object in
+// common. A staged destination must have precisely that much payload.
+fn selection(vault:Bytes,in ids:Vec[Bytes],check_pool:Bool)->Result[Bytes,Bytes] = {
+  let reach=Reach(word_map(),word_map(),word_map())
+  let dst=buffer()
+  let problem=buffer()
+  buf_append(dst,",\"generations\":[")
+  for i in 0..ids.len {
+    if i>0 { buf_push(dst,44) }
+    scratch {
+      match include(vault,ids[i],true,reach,dst) {
+        Ok => (),
+        Err(reason) => { buf_append(problem,reason) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(join_bytes(join_bytes(ids[i],": "),buf_take_bytes(problem))) }
+  }
+  buf_push(dst,93)
+  let n=map_len(reach.sizes)
+  let mut bytes=0
+  for i in 0..n { bytes=total(bytes,map_get(reach.sizes,map_key(reach.sizes,i)))? }
+  if check_pool {
+    let pool=physical(vault)?
+    let entries=children(vault,false)?
+    if tree_len(entries)!=ids.len+2 || pool.objects!=n || pool.bytes!=bytes {
+      return Err("unexpected files in vault copy")
+    }
+  }
+  counts(dst,"payload",Count(n,bytes))
+  Ok(buf_take_bytes(dst))
+}
+
+fn copy_selected(source dest:Bytes,in ids:Vec[Bytes],expected:Bytes)->Result[Unit,Bytes] = {
+  let nonce=token(invoke("yard-io","backup-vault-stage",source,dest,"","")?)?
+  let path=restore_stage(dest,nonce)
+  let problem=buffer()
+  for i in 0..ids.len {
+    scratch {
+      match send(source,ids[i],path,word_map(),false) {
+        Ok(receipt) => (),
+        Err(reason) => { buf_append(problem,reason) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+  }
+  if selection(path,ids,true)?!=expected { return Err("different staged vault inventory") }
+  if invoke("yard-io","backup-vault-publish",source,dest,nonce,"")?!="ok\n" {
+    return Err("cannot publish vault copy")
+  }
+  Ok()
+}
+
+pub fn copy_vault()->Result[Bytes,Bytes] = {
+  if argc()<5 || arg(2)=="" { return Err("expected a new vault and --keep GENERATION") }
+  let source=arg(1)
+  let dest=trim_slashes(arg(2))
+  let seen=word_map()
+  let mut keep=Vec[Bytes]()
+  let mut plan=false
+  let mut i=3
+  while i<argc() decreases argc()-i {
+    if arg(i)=="--dry-run" && !plan then { plan=true }
+    else {
+      if arg(i)!="--keep" || i+1>=argc() || !valid_id(arg(i+1)) || map_has(seen,arg(i+1)) {
+        return Err("expected distinct --keep GENERATION values")
+      }
+      let id=arg(i+1)
+      map_put(seen,id,1)
+      keep.push(id)
+      i=i+1
+    }
+    i=i+1
+  }
+  if keep.len==0 || dest=="" { return Err("expected a new vault and --keep GENERATION") }
+  if invoke("yard-io","backup-vault-plan",source,dest,"","")?!="ok\n" {
+    return Err("invalid vault destination")
+  }
+  let ids=sorted(keep)
+  let selected=selection(source,ids,false)?
+  if !plan { copy_selected(source,dest,ids,selected)? }
+  let result=buffer()
+  buf_append(result,"{\"type\":\"vault-copy.v1\",\"status\":")
+  quote(result,if plan then "planned" else "created")
+  buf_append(result,selected)
+  buf_append(result,"}\n")
+  Ok(buf_take_bytes(result))
 }

@@ -3,7 +3,7 @@
 use std.tree.{tree_options,enable,TreeOption,EntryKind,tree_is,snapshot}
 use history.{valid_id,header,entry}
 use receipt.{valid_alias}
-use store.{Store,local,get}
+use store.{Store,local,layout,check_contents}
 use host.{invoke}
 
 pub type Layout = {keys:WordMap,has_checkpoints:Bool}
@@ -11,7 +11,8 @@ pub type Objects = {store:Store,manifests:WordMap,blobs:WordMap}
 pub type Contents = {snapshots:WordMap,blobs:WordMap,bytes:usize,loose:usize,unreferenced:usize}
 
 pub type Record = {key:Bytes,raw:Bytes,digest:Bytes,base:Bytes,status:Bytes,
-                   parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes}
+                   parent:Bytes,origin:Bytes,checkpoint:Bytes,candidate:Bytes,pins:Bytes,details:Bytes,
+                   derived:Bytes}
 
 pub type Inventory = {
   generation:Bytes,head:Bytes,selected:Bytes,decisions:usize,
@@ -84,8 +85,8 @@ pub fn read_attempt(runs key op:Bytes)->Result[Bytes,Bytes] = {
   Ok(raw)
 }
 
-// Names are in raw byte order. Directory entries give the sizes, but
-// only the independent v1 reader can establish content integrity.
+// Names are in raw byte order. These sizes alone cannot establish
+// integrity. The scan verifies manifests and their referenced contents.
 fn sizes(path:Bytes)->Result[WordMap,Bytes] = {
   let t=children(path,true)?
   let result=word_map()
@@ -111,8 +112,15 @@ pub fn objects(root:Bytes,log archive:Bool)->Result[Objects,Bytes] = {
   Ok(Objects(local(root),manifests,sizes(join_bytes(root,"/blobs"))?))
 }
 
+// The private store appears with the first checkpoint.
+pub fn recovery_objects(runs:Bytes,present archive:Bool)->Result[Objects,Bytes] = {
+  let root=join_bytes(runs,"/.checkpoints")
+  if present { return objects(root,false,archive) }
+  Ok(Objects(local(root),word_map(),word_map()))
+}
+
 fn include_manifest(area:Objects,id:Bytes,used:WordMap)->Result[Unit,Bytes] = {
-  let data=get(area.store,"manifest",id)?
+  let data=layout(area.store,id)?
   let mut pos=header().len
   while pos<data.len decreases data.len-pos {
     let row=entry(data,pos)
@@ -125,7 +133,7 @@ fn include_manifest(area:Objects,id:Bytes,used:WordMap)->Result[Unit,Bytes] = {
   Ok()
 }
 
-fn total(entries:WordMap,start:usize)->Result[usize,Bytes] = {
+pub fn total(entries:WordMap,start:usize)->Result[usize,Bytes] = {
   let mut n=start
   for i in 0..map_len(entries) {
     let size=map_get(entries,map_key(entries,i))
@@ -135,30 +143,38 @@ fn total(entries:WordMap,start:usize)->Result[usize,Bytes] = {
   Ok(n)
 }
 
+// Add one manifest and everything it names to the sets already held.
+pub fn keep(area:Objects,id:Bytes,kept used:WordMap)->Result[Unit,Bytes] = {
+  if !map_has(area.manifests,id) { return Err(join_bytes("missing snapshot ",id)) }
+  map_put(kept,id,map_get(area.manifests,id))
+  let problem=buffer()
+  scratch {
+    match include_manifest(area,id,used) {
+      Ok => (),
+      Err(reason) => {
+        buf_append(problem,"cannot verify snapshot ")
+        buf_append(problem,id)
+        buf_append(problem,": ")
+        buf_append(problem,reason)
+      }
+    }
+  }
+  if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+  Ok()
+}
+
 // The source includes every visible snapshot, including standalone saves.
 // The private store includes only checkpoints still named by an attempt.
 pub fn inspect_objects(area:Objects,needed:WordMap)->Result[Contents,Bytes] = {
   let kept=word_map()
   let used=word_map()
-  let problem=buffer()
   for i in 0..map_len(area.manifests) {
     let id=map_key(area.manifests,i)
-    if map_has(needed,id) {
-      map_put(kept,id,map_get(area.manifests,id))
-      scratch {
-        match include_manifest(area,id,used) {
-          Ok => (),
-          Err(reason) => {
-            buf_append(problem,"cannot verify snapshot ")
-            buf_append(problem,id)
-            buf_append(problem,": ")
-            buf_append(problem,reason)
-          }
-        }
-      }
-      if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
-    }
+    if map_has(needed,id) { keep(area,id,kept,used)? }
   }
+  // Share only within this scan of this storage area. Unreferenced
+  // objects still receive no integrity verdict.
+  check_contents(area.store,used)?
   let bytes=total(kept,total(used,0)?)?
   Ok(Contents(kept,used,bytes,map_len(area.blobs)-map_len(used),map_len(area.manifests)-map_len(kept)))
 }

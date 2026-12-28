@@ -105,6 +105,31 @@ void yard_check_digest(const char *program)
         err(1, "stdout");
 }
 
+/* Explicit, trusted file locators may point through symlinks, like
+ * checker paths. Never try to drain a pipe or read a device as a file. */
+static bool input_pin(const char *path, char pin[66])
+{
+    if (path[0] != '/')
+        return false;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0)
+        return false;
+    struct stat st;
+    bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && hash(fd, -1, pin + 1);
+    if (ok)
+        pin[0] = (st.st_mode & 0111) ? 'x' : 'f';
+    close(fd);
+    return ok;
+}
+
+void yard_input_digest(const char *path)
+{
+    char pin[66];
+    puts(input_pin(path, pin) ? pin : "-");
+    if (fflush(stdout) != 0)
+        err(1, "stdout");
+}
+
 static bool valid_id(const char *id)
 {
     if (!id || strlen(id) != 64)
@@ -250,12 +275,14 @@ static const char *run(const char *root, const char *program, const char *expect
         ssize_t n;
         close(report[1]);
         report[1] = -1;
-        /* Closed without data means exec succeeded. */
+        /* The child can stall before exec closes the pipe. Supervise it
+         * first. The only report is a single errno, which fits even if
+         * the parent does not read until after the child is reaped. */
+        const char *status = supervise(pid, seconds);
         do
             n = read(report[0], &e, sizeof(e));
         while (n < 0 && errno == EINTR && !interrupted);
-        const char *status = supervise(pid, seconds);
-        result = n > 0 ? "unavailable" : status;
+        result = n == 0 ? status : "unavailable";
     }
     for (size_t i = 0; i < FORWARDED; i++)
         sigaction(forwarded[i], &old[i], NULL);
@@ -271,8 +298,62 @@ out:
     return result;
 }
 
-void yard_check_run(const char *root, const char *program, const char *expected)
+/* Check every declared dependency immediately before and after a run.
+ * This detects persistent changes, not transient substitutions during a
+ * check. The operator remains responsible for a stable environment. */
+static const char *changed(int count, char **inputs)
 {
-    printf("%s\n", run(root, program, expected));
-    fflush(stdout);
+    for (int i = 0; i < count; ++i) {
+        char pin[66];
+        if (!input_pin(inputs[3*i+1], pin) || strcmp(pin, inputs[3*i+2]))
+            return inputs[3*i];
+    }
+    return NULL;
+}
+
+/* Nested runners may inherit an outer check's roles. Only bindings in
+ * this check's plan may appear under the reserved YARD_INPUT_ prefix. */
+static void clear_input_paths(void)
+{
+    const char prefix[] = "YARD_INPUT_";
+    for (char **p = environ; p && *p;) {
+        const char *eq = strchr(*p, '=');
+        if (!eq || strncmp(*p, prefix, sizeof(prefix) - 1)) {
+            ++p;
+            continue;
+        }
+        char *name = strndup(*p, (size_t)(eq - *p));
+        if (!name || unsetenv(name) < 0)
+            err(1, "clear inherited input path");
+        free(name);
+        /* unsetenv may have moved the environment. */
+        p = environ;
+    }
+}
+
+void yard_check_run(const char *root, const char *program, const char *expected,
+                    int count, char **inputs)
+{
+    clear_input_paths();
+    for (int i = 0; i < count; ++i) {
+        const char *name = inputs[3*i];
+        char key[sizeof("YARD_INPUT_") + 64];
+        if (!*name || strlen(name) > 64 || strchr(name, '='))
+            errx(1, "invalid input name");
+        snprintf(key, sizeof key, "YARD_INPUT_%s", name);
+        if (setenv(key, inputs[3*i+1], 1))
+            err(1, "set input path");
+    }
+    const char *drift = changed(count, inputs);
+    const char *result = NULL;
+    if (!drift) {
+        result = run(root, program, expected);
+        drift = changed(count, inputs);
+    }
+    if (drift)
+        printf("input:%s\n", drift);
+    else
+        puts(result);
+    if (fflush(stdout) != 0)
+        err(1, "stdout");
 }

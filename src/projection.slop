@@ -58,13 +58,13 @@ pub fn sorted(in src:Vec[Bytes])->Vec[Bytes] = {
 
 // Hex encoding preserves raw filename order. The same spelling is used
 // in verified base entries and newly generated records.
-fn encoded(path:Bytes)->Bytes = {
+pub fn encoded(path:Bytes)->Bytes = {
   let b=buffer()
   hex_path(b,path)
   buf_take_bytes(b)
 }
 
-fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes] = {
+pub fn validate(in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[WordMap,Bytes] = {
   let removed=word_map()
   for i in 0..deletions.len {
     if !valid_path(deletions[i]) { return Err("invalid deletion") }
@@ -118,7 +118,7 @@ fn put_outputs(store:Store,root:Bytes,in outs:Vec[Bytes])->Result[Bytes,Bytes] =
 // Merge two already-ordered streams. Keep untouched records byte for byte.
 // The v1 installer checks the resulting tree, including directory parents,
 // before publishing anything. No implicit deletion or recursive grants.
-fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
+pub fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
   let dst=buffer()
   buf_append(dst,header())
   let mut i=header().len
@@ -144,9 +144,14 @@ fn assemble(base changed:Bytes,removed:WordMap)->Result[Bytes,Bytes] = {
 
 // Returns the verified 64-byte ID of the installed candidate. Deletions
 // apply to the base whatever the workspace holds at those paths.
-pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[Bytes,Bytes] = {
+pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[Bytes,Bytes] =
+  project_onto(store,root,base,"",outputs,deletions)
+
+// A reconciliation replaces the base entries with its agreed changes. The
+// original base must still verify.
+pub fn project_onto(store:Store,root base ground:Bytes,in outputs:Vec[Bytes],in deletions:Vec[Bytes])->Result[Bytes,Bytes] = {
   if !valid_id(base) { return Err("invalid base snapshot ID") }
-  if outputs.len==0 && deletions.len==0 { return Err("expected at least one output or deletion") }
+  if ground=="" && outputs.len==0 && deletions.len==0 { return Err("expected at least one output or deletion") }
   let outs=sorted(outputs)
   let removed=validate(outs,deletions)?
   let source=trim_slashes(root)
@@ -155,7 +160,8 @@ pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Ve
   let slash=rfind_byte(canonical,canonical.len,47)
   if reserved(canonical[slash+1..canonical.len]) { return Err("reserved workspace directory") }
   // Read the base first, so a wrong store path is never initialized.
-  let before=get(store,"manifest",base)?
+  let original=get(store,"manifest",base)?
+  let before=if ground=="" then original else ground
   prepare(store,source)?
   let fresh=put_outputs(store,source,outs)?
   let manifest=assemble(before,fresh,removed)?
@@ -167,7 +173,7 @@ pub fn project(store:Store,root base:Bytes,in outputs:Vec[Bytes],in deletions:Ve
 
 // Compare exact manifest lines, including mode and path. Absence is the
 // empty byte string. All three cursors only move forward through the tree.
-fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
+pub fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
   let mut i=start
   while i<data.len decreases data.len-i {
     let item=entry(data,i)
@@ -177,7 +183,7 @@ fn seek(data:Bytes,start:usize,path:Bytes)->usize = {
   i
 }
 
-fn line(data:Bytes,pos:usize,path:Bytes)->Bytes = {
+pub fn line(data:Bytes,pos:usize,path:Bytes)->Bytes = {
   let item=entry(data,pos)
   if item.path==path then data[pos..item.next] else ""
 }

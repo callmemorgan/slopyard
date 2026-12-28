@@ -1,3 +1,5 @@
+use host.{read_input}
+
 // Each parser returns the offset after what it consumed.
 pub type Text = {value:Bytes,next:usize}
 pub type Step = {more:Bool,next:usize}
@@ -101,19 +103,4 @@ pub fn advance(data:Bytes,start:usize)->Result[Step,Bytes] = {
   Ok(Step(true,skip_space(data,i+1)))
 }
 
-pub fn read_json(limit:usize)->Result[Bytes,Bytes] = {
-  let input=open_input("-")
-  let dst=buffer()
-  let mut left=limit+1
-  while left>0 decreases left {
-    let chunk=input_chunk(input,left)
-    if chunk.len==0 {
-      if input_error(input)!=0 { return Err("cannot read JSON") }
-      return Ok(buf_take_bytes(dst))
-    }
-    buf_append(dst,chunk)
-    left=left-chunk.len
-  }
-  input_close(input)
-  Err("JSON input exceeds size limit")
-}
+pub fn read_json(limit:usize)->Result[Bytes,Bytes] = read_input(limit,"JSON")

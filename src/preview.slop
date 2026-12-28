@@ -1,0 +1,94 @@
+// A preview identifies the exact selected tree without publishing any
+// workspace bytes. A guarded finish repeats the read and installs only
+// files matching the approved kinds and digests.
+use host.{invoke}
+use projection.{sorted,validate,assemble}
+use history.{header,record,diff,valid_id}
+use store.{Store,get,install,verify}
+use files.{reviewed_files}
+use attempt_json.{quote}
+
+pub type Preview = {before:Bytes,after:Bytes,id:Bytes}
+
+fn batch(store:Store,root:Bytes,in paths:Vec[Bytes],first last:usize,pins:Strings,
+         confirm:Bool,rows:Buffer)->Result[Unit,Bytes] = {
+  let mut names=Vec[Bytes]()
+  let expected=strings()
+  for i in first..last {
+    names.push(paths[i])
+    if confirm { text_set(expected,i-first,text_get(pins,i)) }
+  }
+  let values=reviewed_files(store,root,names,expected,confirm)?
+  if values.len!=names.len { return Err("incomplete review response") }
+  for i in 0..values.len {
+    let reply=values[i]
+    if confirm {
+      if reply!=join_bytes(text_get(pins,first+i),"\n") { return Err("workspace changed during finish") }
+    } else {
+      record(rows,names[i],reply)?
+      text_set(pins,first+i,reply[0..reply.len-1])
+    }
+  }
+  Ok()
+}
+
+fn scan(store:Store,root:Bytes,in paths:Vec[Bytes],pins:Strings,confirm:Bool)->Result[Bytes,Bytes] = {
+  let rows=buffer()
+  buf_append(rows,header())
+  let mut i=0
+  let error=buffer()
+  while i<paths.len decreases paths.len-i {
+    let end=if paths.len-i<128 then paths.len else i+128
+    scratch {
+      match batch(store,root,paths,i,end,pins,confirm,rows) {
+        Ok => (),
+        Err(message) => { buf_append(error,message) }
+      }
+    }
+    if buf_size(error)>0 { return Err(buf_take_bytes(error)) }
+    i=end
+  }
+  Ok(buf_take_bytes(rows))
+}
+
+pub fn preview(store:Store,root base ground:Bytes,in outputs:Vec[Bytes],in removals:Vec[Bytes],
+               expected:Bytes)->Result[Preview,Bytes] = {
+  let paths=sorted(outputs)
+  let deleted=validate(paths,removals)?
+  let before=get(store,"manifest",base)?
+  let pins=strings()
+  let fresh=scan(store,root,paths,pins,false)?
+  let after=assemble(if ground=="" then before else ground,fresh,deleted)?
+  let reply=invoke("yard-io","preview-manifest","","","",after)?
+  if reply.len!=65 || reply[64]!=10 || !valid_id(reply[0..64]) { return Err("invalid preview response") }
+  let id=reply[0..64]
+  if expected!="" {
+    if expected!=id { return Err("candidate changed since review, preview again") }
+    let confirmed=scan(store,root,paths,pins,true)?
+    let installed=install(store,after)?
+    if installed!=expected { return Err("installed candidate differs from review") }
+    verify(store,installed)?
+  }
+  Ok(Preview(before,after,id))
+}
+
+pub fn describe(key base:Bytes,p:Preview)->Bytes = {
+  let changes=diff(p.before,p.after)
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"preview.v1\",\"attempt\":")
+  quote(dst,key)
+  buf_append(dst,",\"base\":")
+  quote(dst,base)
+  buf_append(dst,",\"candidate\":")
+  quote(dst,p.id)
+  buf_append(dst,",\"changes\":[")
+  let mut pos=0
+  while pos<changes.len decreases changes.len-pos {
+    let end=find_byte(changes,pos,10)
+    if pos!=0 { buf_push(dst,44) }
+    buf_append(dst,changes[pos..end])
+    pos=end+1
+  }
+  buf_append(dst,"]}\n")
+  buf_take_bytes(dst)
+}

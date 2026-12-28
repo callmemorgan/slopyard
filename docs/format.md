@@ -40,6 +40,10 @@ that predates v2 rejects the new header. Use the current standalone
 reader for mixed stores. Template consent is a capture rule. Approved
 examples use ordinary `f` records.
 
+[Selective extraction](extraction.md) preserves each entry's original
+path and depth. It checks only the requested payloads and the complete
+manifest. It leaves the store unchanged.
+
 ## Backup format v1
 
 A [generation ID](inspection.md#generation-identity) identifies logical
@@ -165,3 +169,6 @@ empty markers and one attempt directory per key. It writes the selected
 decision ID followed by LF to `runs/.adoptions/state`, copies the exact
 record bytes to `runs/KEY/state` and checks the restored graph before
 installation. A reader needs no earlier generation.
+
+The [pack format](pack.md#pack-format-v1) is a transfer between two such
+indexes. It introduces no new stored snapshot or vault representation.

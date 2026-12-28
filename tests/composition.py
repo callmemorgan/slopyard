@@ -1,10 +1,12 @@
 """Moving a checked answer to another snapshot always requires new evidence."""
 
+import hashlib
 import json
 import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 YARD = Path(__file__).resolve().parents[1] / "yard"
@@ -88,18 +90,59 @@ class Composition(unittest.TestCase):
         self.call("adopt", "inverse", selected["id"])
         self.assertEqual(self.call("status", "m"), metrics)
 
+    def test_goal_follows_the_task_and_never_its_reversal(self):
+        goal = 'Retry "often"\n\tbut stay inside the budget \u00e9'
+        flags = ("--fixed", "attempts", "--check", self.check)
+        plain = self.call("start", "plain", "job", self.base, *flags)
+        self.assertNotIn("goal", plain)
+        first = self.call("start", "first", "job", self.base, "--goal", goal, *flags)
+        self.assertEqual(first["goal"], goal)
+        for bad in (["--goal", ""], ["--goal", "x" * 4097], ["--goal", b"\xff"],
+                    ["--goal", "one", "--goal", "two"], ["--goal"]):
+            self.call("start", "bad", "job", self.base, *flags, *bad, fail=True)
+            self.assertFalse((self.runs / "bad").exists())
+        (self.runs / "first/work/attempts").write_text("3\n")
+        self.call("checkpoint", "first", "--note", "still need to run it")
+        self.call("finish", "first", "interrupted")
+        self.assertEqual(self.call("resume", "second", "first")["goal"], goal)
+        done = self.call("finish", "second", "ready", "--note", "three tries")
+        self.assertEqual((done["goal"], done["note"]), (goal, "three tries"))
+        self.assertEqual(self.call("recheck", "again", "second")["goal"], goal)
+        self.assertEqual(self.call("replay", "moved", "second", "job", self.base)["goal"], goal)
+        self.assertNotIn("goal", self.call("undo", "back", "second", "job", done["candidate"]))
+        report = self.call("inspect")
+        self.assertNotIn("budget", json.dumps(report))
+        # A descendant cannot be given a different purpose afterwards.
+        path = self.runs / "again" / "state"
+        original = path.read_bytes()
+        payload = original[65:].replace(b"inside the budget", b"outside of budget")
+        path.write_bytes(hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload)
+        self.assertEqual(self.call("status", "again")["status"], "passed")
+        self.assertIn(b"again", self.call("inspect", fail=True))
+        path.write_bytes(original)
+        copied = self.call("backup", self.root / "vault", "--incremental")
+        self.assertEqual(copied["generation"], report["generation"])
+
     def test_conflicts_and_failed_inputs_do_not_issue_results(self):
         one = self.submit("one", {"timeout": "1300"})
         two = self.submit("two", {"timeout": "1400"})
         failed = self.submit("wrong", {"timeout": "3000"})
         self.assertEqual(failed["status"], "failed")
+        original = self.call("inspect")
         for op in ("replay", "undo"):
             error = self.call(op, "overlap", "one", "job", two["candidate"], fail=True)
             self.assertIn(b"path_hex=" + b"timeout".hex().encode(), error)
             self.call(op, "bad", "wrong", "job", self.base, fail=True)
             self.call("status", "overlap", fail=True)
+            self.assertFalse((self.runs / "overlap").exists())
+            self.assertFalse((self.runs / "bad").exists())
+            self.assertEqual(self.call("inspect"), original)
         self.assertEqual(self.call("status", "one"), one)
         self.assertEqual(self.call("current"), self.seed)
+        copied = self.call("backup", self.root / "vault", "--incremental", "--expect", original["generation"])
+        self.assertEqual(copied["generation"], original["generation"])
+        retry = self.call("replay", "overlap", "one", "job", self.base)
+        self.assertEqual(retry["candidate"], one["candidate"])
 
     def test_verifier_change_cannot_inherit_a_pass(self):
         self.submit("one", {"metrics": "on"})
@@ -144,13 +187,40 @@ class Composition(unittest.TestCase):
         edits = self.submit("upstream", {"metrics": "on"})
         local = self.submit("local", {"metrics": "different"})
         args = ("propose", "review", "incoming", self.base, self.base, edits["candidate"])
+        original = self.call("inspect")
         self.call(*args[:3], local["candidate"], *args[4:], "--allow", "metrics", fail=True)
         for flags in ((), ("--allow", ".env"), ("--allow", "../metrics"),
                       ("--allow", "timeout"), ("--check", self.check),
                       ("--allow", "metrics", "--check", self.check)):
             self.call(*args, *flags, fail=True)
         self.call("status", "review", fail=True)
+        self.assertFalse((self.runs / "review").exists())
+        self.assertEqual(self.call("inspect"), original)
         self.assertEqual(self.call("current"), self.seed)
+
+    def test_racing_proposals_can_only_issue_one_version(self):
+        first = self.submit("left", {"metrics": "changed"})
+        second = self.submit("right", {"metrics": "different"})
+
+        def receive(candidate):
+            result = subprocess.run(
+                [YARD, "propose", self.store, self.runs, "race", "incoming", self.base,
+                 self.base, candidate, "--allow", "metrics"], env={"PATH": ""}, capture_output=True, timeout=20)
+            return candidate, result
+
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            replies = list(workers.map(receive, [first["candidate"], second["candidate"]] * 4))
+        current = self.call("status", "race")
+        self.assertEqual(current["status"], "unverified")
+        self.assertIn(current["candidate"], (first["candidate"], second["candidate"]))
+        for candidate, reply in replies:
+            if candidate == current["candidate"]:
+                self.assertEqual(reply.returncode, 0, reply)
+                self.assertEqual(json.loads(reply.stdout), current)
+            else:
+                self.assertEqual((reply.returncode, reply.stdout), (1, b""))
+                self.assertIn(b"different proposal", reply.stderr)
+        self.assertTrue(self.call("inspect")["complete"])
 
     def test_restore_deleted_file_and_remove_added_subtree(self):
         names = ("metrics", "new", "new/run", "new/link", os.fsdecode(b"new/\xff"))
@@ -174,6 +244,8 @@ class Composition(unittest.TestCase):
         self.assertCountEqual(result["deletions"], first["outputs"])
         other = self.submit("extra", {"new/file": "other"}, base=both["candidate"])
         self.call("undo", "drop-other", "tree", "job", other["candidate"], fail=True)
+        self.assertFalse((self.runs / "drop-other").exists())
+        self.assertTrue(self.call("inspect")["complete"])
         self.assertEqual(self.call("status", "extra"), other)
 
 

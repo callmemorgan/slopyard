@@ -51,7 +51,9 @@ request that names the earlier decision.
 Each `adoption.v1` record has a content ID and a snapshot ID. The initial
 choice has null `previous`, `attempt` and `evidence`. Later choices name the
 previous decision, a terminal attempt and the checksum of its payload. Use
-`yard status STORE RUNS ATTEMPT` for the job, notes, outputs and checks.
+`yard status STORE RUNS ATTEMPT --expect EVIDENCE` for the job, notes,
+outputs and checks bound to that decision. Omit `--expect` to read an
+attempt without an independently known record digest.
 History checks the links to the attempt records. Use `yard verify` to
 revalidate a historical source tree.
 

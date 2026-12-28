@@ -31,6 +31,13 @@ struct entry {
     char *path;
 };
 
+/* Optional index for extraction only. The parent always precedes its
+ * children, but siblings such as "a-" can sort between "a" and "a/b". */
+struct selection {
+    size_t parent;
+    bool include, tree;
+};
+
 static bool valid_id(const char *id)
 {
     return strlen(id) == 64 && strspn(id, hex) == 64;
@@ -88,6 +95,9 @@ static bool outside_store(int store, int parent)
     int fd = dup(parent);
     bool outside = false;
     while (fd >= 0 && !same_dir(&here, &boundary)) {
+        struct stat marker;
+        if (!fstatat(fd, ".yard-private-v1", &marker, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+            break;
         int up = openat(fd, "..", O_PATH | dir_flags);
         close(fd);
         fd = up;
@@ -251,7 +261,7 @@ static int compare_path(const void *path, const void *item)
 }
 
 /* Keep pointers into the verified manifest. Earlier entries form a sorted index. */
-static bool parse(char *data, struct entry **entries, size_t *count)
+static bool parse(char *data, struct entry **entries, size_t *count, struct selection **plan)
 {
     /* The v2 header marks exactly those manifests with a parent link, so
      * every older tree keeps its v1 bytes and ID. */
@@ -268,6 +278,11 @@ static bool parse(char *data, struct entry **entries, size_t *count)
         return false;
     *entries = items;
     *count = n;
+    if (plan) {
+        *plan = calloc(n, sizeof **plan);
+        if (n && !*plan)
+            return false;
+    }
     for (size_t i = 0; i < n; i++) {
         struct entry *e = &items[i];
         char *end = strchr(line, '\n');
@@ -286,6 +301,7 @@ static bool parse(char *data, struct entry **entries, size_t *count)
         e->path = space + 1;
         if (!decode_path(e->path) || (i && strcmp(items[i - 1].path, e->path) >= 0))
             return false;
+        size_t parent_index = n;
         char *slash = strrchr(e->path, '/');
         if (slash) {
             *slash = 0;
@@ -293,7 +309,10 @@ static bool parse(char *data, struct entry **entries, size_t *count)
             *slash = '/';
             if (!parent || parent->kind != 'd')
                 return false;
+            parent_index = (size_t)(parent - items);
         }
+        if (plan)
+            (*plan)[i].parent = parent_index;
         line = end + 1;
     }
     return !*line && v2 == (climbing > 0);
@@ -342,20 +361,88 @@ char yard_link_kind(const char *target, size_t depth)
     return link_kind(target, depth);
 }
 
-int yard_validate(int blobs, int fd, const char *id)
+static int validate_file(int blobs, int fd, const char *id, bool contents)
 {
     char *data = NULL;
     struct entry *entries = NULL;
     size_t count = 0;
     bool ok = lseek(fd, 0, SEEK_SET) == 0 && consume(fd, id, -1, &data) &&
-              parse(data, &entries, &count);
-    for (size_t i = 0; ok && i < count; i++)
+              parse(data, &entries, &count, NULL);
+    for (size_t i = 0; contents && ok && i < count; i++)
         ok = apply(blobs, &entries[i], -1, NULL);
     free(entries);
     free(data);
     return ok ? 0 : failure;
 }
+
+int yard_validate(int blobs, int fd, const char *id)
+{
+    return validate_file(blobs, fd, id, true);
+}
+
+/* A preview has no installed blobs. Existing links were verified on
+ * the base, and the workspace reader validated each proposed link. */
+int yard_preview(int fd, const char *id)
+{
+    return validate_file(-1, fd, id, false);
+}
+
+/* A stopped-store scan verifies the union of referenced file contents
+ * separately. Link validity depends on each individual path's depth,
+ * even when several entries refer to the very same payload. */
+int yard_layout(int blobs, int snapshots, const char *id)
+{
+    char *data = NULL;
+    struct entry *entries = NULL;
+    size_t count = 0;
+    bool ok = valid_id(id) && object(snapshots, id, -1, &data) && parse(data, &entries, &count, NULL);
+    for (size_t i = 0; ok && i < count; i++)
+        if (entries[i].kind == 'l' || entries[i].kind == 'p')
+            ok = apply(blobs, &entries[i], -1, NULL);
+    free(entries);
+    free(data);
+    return ok ? 0 : failure;
+}
 #else
+/* Filter only after authenticating and parsing the entire manifest.
+ * The normal staging, link checks and no-replace publication still apply
+ * to the result. This makes no integrity claim for unselected payloads. */
+static bool select_entries(struct entry *entries, struct selection *plan, size_t *count,
+                           int argc, char **argv)
+{
+    size_t n = *count;
+    if (!n || !argc || argc % 2)
+        return false;
+    for (int i = 0; i < argc; i += 2) {
+        bool tree = !strcmp(argv[i], "--tree");
+        if (!tree && strcmp(argv[i], "--entry"))
+            return false;
+        const struct entry *e = bsearch(argv[i+1], entries, n, sizeof *entries, compare_path);
+        if (!e || (tree && e->kind != 'd'))
+            return false;
+        struct selection *s = &plan[e - entries];
+        s->include = true;
+        if (tree)
+            s->tree = true;
+    }
+    /* Propagate subtree requests down, then required directories up.
+     * An implicit parent must never pull in an unrequested sibling. */
+    for (size_t i = 0; i < n; ++i) {
+        size_t parent = plan[i].parent;
+        if (parent != n && plan[parent].tree)
+            plan[i].tree = plan[i].include = true;
+    }
+    for (size_t i = n; i-- > 0;)
+        if (plan[i].include && plan[i].parent != n)
+            plan[plan[i].parent].include = true;
+    size_t used = 0;
+    for (size_t i = 0; i < n; ++i)
+        if (plan[i].include)
+            entries[used++] = entries[i];
+    *count = used;
+    return true;
+}
+
 static bool recover(int store, int blobs, struct entry *entries, size_t count, char *dest)
 {
     int parent = -1, staging = -1, root = -1;
@@ -443,9 +530,11 @@ out:
 int main(int argc, char **argv)
 {
     bool restore = argc == 5 && !strcmp(argv[1], "restore");
+    bool extract = argc >= 7 && !strcmp(argv[1], "extract");
     bool blob = argc == 4 && !strcmp(argv[1], "verify-blob");
-    if (!restore && !blob && !(argc == 4 && !strcmp(argv[1], "verify"))) {
-        fputs("usage: yard-recover verify STORE ID | verify-blob STORE ID | restore STORE ID DEST\n", stderr);
+    if (!restore && !extract && !blob && !(argc == 4 && !strcmp(argv[1], "verify"))) {
+        fputs("usage: yard-recover verify STORE ID | verify-blob STORE ID | restore STORE ID DEST\n"
+              "       yard-recover extract STORE ID DEST (--entry PATH | --tree DIR)...\n", stderr);
         return 2;
     }
     const char *id = argv[3];
@@ -468,22 +557,35 @@ int main(int argc, char **argv)
     char *data = NULL;
     struct entry *entries = NULL;
     size_t count = 0;
+    struct selection *plan = NULL;
     bool ok = blobs >= 0 && (blob ? object(blobs, id, -1, NULL) :
-              snapshots >= 0 && object(snapshots, id, -1, &data) && parse(data, &entries, &count));
+              snapshots >= 0 && object(snapshots, id, -1, &data) &&
+              parse(data, &entries, &count, extract ? &plan : NULL));
+    size_t total = count;
     if (snapshots >= 0)
         close(snapshots);
     if (!ok) {
         fprintf(stderr, "yard-recover: %s %s\n", failure == 3 ? "missing" : "invalid",
                 blob ? "store or blob" : "store or manifest");
+    } else if (extract && !select_entries(entries, plan, &count, argc - 5, argv + 5)) {
+        fputs("yard-recover: expected --entry PATH or --tree DIR present in the snapshot\n", stderr);
+        ok = false;
     } else if (!blob) {
-        ok = recover(store, blobs, entries, count, restore ? argv[4] : NULL);
+        ok = recover(store, blobs, entries, count, restore || extract ? argv[4] : NULL);
     }
     if (blobs >= 0)
         close(blobs);
     close(store);
     free(entries);
+    free(plan);
     free(data);
-    if (ok && (puts(id) == EOF || fflush(stdout) == EOF)) {
+    if (ok && extract) {
+        if (printf("{\"type\":\"extract.v1\",\"snapshot\":\"%s\",\"entries\":%zu,"
+                   "\"manifest_entries\":%zu}\n", id, count, total) < 0 || fflush(stdout) == EOF) {
+            perror("yard-recover: writing extraction receipt");
+            return 1;
+        }
+    } else if (ok && (puts(id) == EOF || fflush(stdout) == EOF)) {
         perror("yard-recover: writing snapshot ID");
         return 1;
     }

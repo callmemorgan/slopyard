@@ -1,0 +1,126 @@
+// A live work list is a set of individual observations. It never locks
+// or opens a worker's workspace and is not a recovery inspection.
+use inventory.{runner_layout}
+use store.{Store,local,layout}
+use adoption.{decision,pointer}
+use host.{invoke}
+use attempt.{load,terminal}
+use attempt_json.{quote,optional,member_fields}
+use combination.{changed_paths}
+use projection.{encoded,sorted}
+
+fn head(store:Store,runs:Bytes)->Result[Bytes,Bytes] =
+  pointer(invoke("yard-run","inspect",store.path,runs,"","")?)
+
+// Retain only path/name pairs for the overlap report. One workspace
+// manifest and one attempt record at a time are live in scratch memory.
+fn observe(dst:Buffer,store:Store,runs key base before:Bytes,claims:WordMap)->Result[Unit,Bytes] = {
+  let raw=invoke("yard-run","read",runs,key,"","")?
+  buf_append(dst,"{\"attempt\":")
+  quote(dst,key)
+  if raw=="" {
+    buf_append(dst,",\"status\":\"unknown\",\"evidence\":null}")
+    return Ok()
+  }
+  let state=load(raw,key)?
+  let plan=state.plan
+  buf_append(dst,",\"evidence\":")
+  quote(dst,raw[0..64])
+  buf_append(dst,",\"job\":")
+  quote(dst,plan.job)
+  buf_append(dst,",\"base\":")
+  quote(dst,plan.base)
+  buf_append(dst,",\"status\":")
+  quote(dst,state.status)
+  buf_append(dst,if terminal(state) then ",\"terminal\":true" else ",\"terminal\":false")
+  buf_append(dst,",\"from\":")
+  optional(dst,plan.parent)
+  buf_append(dst,",\"derivation\":")
+  optional(dst,plan.derived)
+  member_fields(dst,plan.group)
+  buf_append(dst,",\"candidate\":")
+  optional(dst,state.candidate)
+  buf_append(dst,if state.checkpoint=="" then ",\"checkpointed\":false" else ",\"checkpointed\":true")
+  if before!="" && plan.base==base && state.status=="passed" {
+    let names=changed_paths(store,before,state)?
+    for i in 0..map_len(names) {
+      let path=encoded(map_key(names,i))
+      map_put(claims,join_bytes(join_bytes(path," "),key),1)
+    }
+    buf_append(dst,",\"changes\":")
+    buf_append(dst,number_text(map_len(names)))
+  }
+  buf_push(dst,125)
+  Ok()
+}
+
+fn overlaps(dst:Buffer,claims:WordMap)->Unit = {
+  let mut pairs=Vec[Bytes]()
+  for i in 0..map_len(claims) { pairs.push(map_key(claims,i)) }
+  let ordered=sorted(pairs)
+  let mut pos=0
+  let mut first=true
+  buf_push(dst,91)
+  while pos<ordered.len decreases ordered.len-pos {
+    let pair=ordered[pos]
+    let split=find_byte(pair,0,32)
+    let prefix=pair[0..split+1]
+    let mut end=pos+1
+    while end<ordered.len && starts_with(ordered[end],0,prefix) decreases ordered.len-end {
+      end=end+1
+    }
+    if end>pos+1 {
+      if !first { buf_push(dst,44) }
+      first=false
+      buf_append(dst,"{\"path_hex\":")
+      quote(dst,pair[0..split])
+      buf_append(dst,",\"attempts\":[")
+      for i in pos..end {
+        if i!=pos { buf_push(dst,44) }
+        let item=ordered[i]
+        quote(dst,item[prefix.len..item.len])
+      }
+      buf_append(dst,"]}")
+    }
+    pos=end
+  }
+  buf_push(dst,93)
+}
+
+pub fn queue()->Result[Bytes,Bytes] = {
+  if (argc()!=3 && (argc()!=4 || arg(3)!="--overlaps")) || arg(2)=="" {
+    return Err("expected queue STORE RUNS [--overlaps]")
+  }
+  let store=local(arg(1))
+  let runs=arg(2)
+  let id=head(store,runs)?
+  let current=decision(local(join_bytes(runs,"/.adoptions")),id)?
+  let before=if argc()==4 then layout(store,current.snapshot)? else ""
+  let names=runner_layout(runs)?.keys
+  let claims=word_map()
+  let output=buffer()
+  buf_append(output,"{\"type\":\"queue.v1\",\"decision\":")
+  quote(output,id)
+  buf_append(output,",\"snapshot\":")
+  quote(output,current.snapshot)
+  buf_append(output,",\"selected\":")
+  optional(output,current.attempt)
+  buf_append(output,",\"attempts\":[")
+  let problem=buffer()
+  for i in 0..map_len(names) {
+    let key=map_key(names,i)
+    if i!=0 { buf_push(output,44) }
+    scratch {
+      match observe(output,store,runs,key,current.snapshot,before,claims) {
+        Ok => (),
+        Err(reason) => { buf_append(problem,reason) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(join_bytes(join_bytes(key,": "),buf_take_bytes(problem))) }
+  }
+  buf_append(output,"],\"overlaps\":")
+  if before!="" then overlaps(output,claims) else buf_append(output,"null")
+  buf_append(output,"}\n")
+  if head(store,runs)?!=id { return Err("decision changed during observation, repeat queue") }
+  Ok(buf_take_bytes(output))
+}

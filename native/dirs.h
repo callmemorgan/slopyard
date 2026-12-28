@@ -50,6 +50,30 @@ static inline bool contains_path(const char *parent, const char *child)
     return !strncmp(parent, child, n) && (n == 1 || !child[n] || child[n] == '/');
 }
 
+#define PRIVATE_VAULT ".yard-private-v1"
+
+static inline void outside_private(int dir)
+{
+    struct stat here, parent, marker;
+    int fd = dup(dir);
+    if (fd < 0 || fstat(fd, &here))
+        err(1, "inspect destination");
+    for (;;) {
+        if (!fstatat(fd, PRIVATE_VAULT, &marker, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+            errx(1, "choose a location outside the private vault");
+        int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_NOFOLLOW);
+        close(fd);
+        if (up < 0 || fstat(up, &parent))
+            err(1, "inspect destination parent");
+        if (parent.st_dev == here.st_dev && parent.st_ino == here.st_ino) {
+            close(up);
+            return;
+        }
+        here = parent;
+        fd = up;
+    }
+}
+
 static inline void check_location(const char *root, const char *path, bool parent_only)
 {
     char *source = realpath(root, NULL);
@@ -78,12 +102,14 @@ static inline int separate_directory(const char *path, const char *other, bool c
         const char *parent = dirname(parent_path);
         int parent_fd = directory(AT_FDCWD, parent);
         check_location(other, parent, true);
+        outside_private(parent_fd);
         fd = make_directory(parent_fd, basename(leaf_path));
         close(parent_fd);
         free(parent_path);
         free(leaf_path);
     }
     check_location(other, path, false);
+    outside_private(fd);
     return fd;
 }
 

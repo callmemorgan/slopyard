@@ -77,15 +77,19 @@ jobs:
 
   roundtrip:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # The compatibility check builds the original v1 reader.
       - run: make toolchain
+      - name: Install age and OpenSSH for private history and signed offers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age openssh-client
+      - name: Let the disk exhaustion test mount private filesystems
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make check
-      - run: make check-v1 check-git check-dev
+      - run: make check-v1 check-git check-dev check-guides
       - name: Read the committed source into Yard and verify the mirror
         run: |
           ./dev seed
@@ -113,6 +117,15 @@ jobs:
           ./dev backup "$RUNNER_TEMP/vault" --expect "$generation"
           ./yard restore-runner "$RUNNER_TEMP/vault" "$generation" "$RUNNER_TEMP/replacement"
           ./dev --runner "$RUNNER_TEMP/replacement" inspect --expect "$generation" | cmp - "$RUNNER_TEMP/ready.json"
+      - name: Rehearse a second installation with disposable identities
+        run: make check-drill SLOP_SOURCE="$RUNNER_TEMP/restored-compiler"
+      - name: Build a local release from the recovered runner and check both archives
+        shell: bash
+        run: |
+          trusted=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshot"])' < "$RUNNER_TEMP/ready.json")
+          ./dev --runner "$RUNNER_TEMP/replacement" release "$RUNNER_TEMP/kit" --trust "$trusted" > "$RUNNER_TEMP/receipt.json"
+          package=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["package"])' < "$RUNNER_TEMP/receipt.json")
+          python3 tests/bundle.py "$RUNNER_TEMP/kit" --expect "$package" --rebuild
       - name: Restore and rebuild both projects, then check the known compiler tree
         shell: bash
         run: |

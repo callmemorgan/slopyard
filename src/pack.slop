@@ -1,0 +1,238 @@
+// A pack carries only changes between two verified incremental indexes.
+// On disk the receiver still has an ordinary, independently readable vault.
+use std.inspect.{read_regular}
+use catalog.{item,first,pool,child,decode,Item}
+use inspection.{Scan}
+use transfer.{pooled,install_index}
+use delta.{frame,decode_frame}
+use history.{valid_id}
+use attempt_json.{quote}
+use generation.{digest}
+use host.{invoke}
+
+pub fn pack_usage()->Bytes =
+  "yard pack VAULT BASE TARGET FILE [--dry-run] [--require SNAPSHOT]...\nyard unpack FILE TARGET VAULT [--require SNAPSHOT]...\n"
+
+fn magic()->Bytes = "yard-pack-v1\n"
+
+// A pack is for small changes. The ordinary streaming transfer handles
+// initial copies, large binary payloads and unbounded sequences of files.
+fn limit()->usize = 64*1024*1024
+fn large()->Bytes = "change exceeds pack limits, use yard transfer"
+
+fn read(path:Bytes)->Result[Bytes,Bytes] = match read_regular(path,limit()) {
+  Ok(data) => Ok(data),
+  Err(_) => Err("cannot read a regular file within the 64 MiB pack limit")
+}
+
+fn verified(vault id:Bytes,required:WordMap)->Result[Scan,Bytes] = {
+  if !valid_id(id) { return Err("expected a generation ID") }
+  let kind=invoke("yard-io","pool-open",vault,id,"","")?
+  if kind!="incremental\n" { return Err("pack needs an incremental vault") }
+  let g=pooled(vault,id,id,required)?
+  if g.index.len>limit() { return Err(large()) }
+  Ok(g)
+}
+
+fn area(kind:Bytes)->Bytes =
+  if kind=="a" then "records/blobs" else if kind=="b" then "store/blobs"
+  else if kind=="c" then "checkpoints/blobs" else if kind=="d" then "decisions/blobs"
+  else if kind=="k" then "checkpoints/snapshots" else "store/snapshots"
+
+fn member(vault kind id:Bytes)->Result[Bytes,Bytes] = {
+  let data=read(child(child(pool(vault),area(kind)),id))?
+  if digest(data)?!=id { return Err("pack source changed") }
+  Ok(data)
+}
+
+// A fixed choice on both sides avoids any path or arbitrary donor ID in
+// a frame. The first checkpoint is the least checkpoint ID in the index.
+type Base = {objects:WordMap,source:Bytes,checkpoint:Bytes}
+
+fn basis(vault:Bytes,g:Scan)->Result[Base,Bytes] = {
+  let objects=word_map()
+  let mut source=""
+  let mut checkpoint=""
+  let mut pos=first()
+  while pos<g.index.len decreases g.index.len-pos {
+    let row=item(g.index,pos)?
+    map_put(objects,join_bytes(row.kind,row.id),row.size)
+    if row.kind=="s" && row.id==g.selected && row.size<=limit() {
+      source=member(vault,"s",row.id)?
+    }
+    if row.kind=="k" && checkpoint=="" && row.size<=limit() {
+      checkpoint=member(vault,"k",row.id)?
+    }
+    pos=row.next
+  }
+  Ok(Base(objects,source,checkpoint))
+}
+
+type Progress = {offset:usize,delta:Bool}
+type Stats = {objects:usize,bytes:usize,deltas:usize}
+type Action = Encode | Validate | Install
+
+// Work in a scratch arena per new object. Only byte counts and offsets
+// survive. Only validated area tags and IDs select destination objects.
+fn process(action:Action,vault target:Bytes,row:Item,base:Base,dst:Buffer,data:Bytes,pos:usize)->Result[Progress,Bytes] = {
+  let donor=if row.kind=="s" then base.source else if row.kind=="k" then base.checkpoint else ""
+  if action==Encode {
+    let raw=member(vault,row.kind,row.id)?
+    if raw.len!=row.size { return Err("pack member size mismatch") }
+    let delta=frame(dst,donor,raw)
+    if buf_size(dst)>limit() { return Err(large()) }
+    return Ok(Progress(pos,delta))
+  }
+  let decoded=decode_frame(data,pos,row.size,donor)?
+  if decoded.bytes.len!=row.size { return Err("unpacked size differs from index") }
+  if action==Validate then {
+    if digest(decoded.bytes)?!=row.id { return Err("unpacked object digest mismatch") }
+  } else {
+    // The bridge checks the expanded bytes again before naming any inode.
+    let key=join_bytes(row.kind,row.id)
+    let result=invoke("yard-io","pool-put",vault,target,key,decoded.bytes)?
+    if result!="ok\n" { return Err("cannot receive pack member") }
+  }
+  Ok(Progress(decoded.next,decoded.delta))
+}
+
+fn changes(action:Action,vault target index:Bytes,base:Base,dst:Buffer,data:Bytes,start:usize)->Result[Stats,Bytes] = {
+  let mut n=0
+  let mut bytes=0
+  let mut deltas=0
+  let mut offset=start
+  let mut pos=first()
+  let mut last=""
+  let problem=buffer()
+  while pos<index.len decreases index.len-pos {
+    let row=item(index,pos)?
+    let line=index[pos..row.next-1]
+    if compare_bytes(last,line)!=0 { return Err("out-of-order pack index") }
+    last=line
+    let key=join_bytes(row.kind,row.id)
+    if map_has(base.objects,key) then {
+      if row.size!=map_get(base.objects,key) { return Err("pack changed the size of a reused member") }
+    } else {
+      if row.size>limit() || bytes>8*limit()-row.size || n>=8192 { return Err(large()) }
+      n=n+1
+      bytes=bytes+row.size
+      scratch {
+        match process(action,vault,target,row,base,dst,data,offset) {
+          Ok(progress) => {
+            offset=progress.offset
+            if progress.delta { deltas=deltas+1 }
+          },
+          Err(reason) => buf_append(problem,reason)
+        }
+      }
+      if buf_size(problem)!=0 { return Err(buf_take_bytes(problem)) }
+    }
+    pos=row.next
+  }
+  if offset!=data.len { return Err("unexpected trailing pack bytes") }
+  Ok(Stats(n,bytes,deltas))
+}
+
+fn number(dst:Buffer,name:Bytes,n:usize)->Unit = {
+  buf_push(dst,44)
+  quote(dst,name)
+  buf_push(dst,58)
+  buf_append(dst,number_text(n))
+}
+
+fn receipt(status base target checksum:Bytes,size index encoded:usize,stats:Stats)->Bytes = {
+  let dst=buffer()
+  buf_append(dst,"{\"type\":\"pack.v1\",\"status\":")
+  quote(dst,status)
+  buf_append(dst,",\"base\":")
+  quote(dst,base)
+  buf_append(dst,",\"generation\":")
+  quote(dst,target)
+  buf_append(dst,",\"checksum\":")
+  quote(dst,checksum)
+  number(dst,"pack_bytes",size)
+  number(dst,"objects",stats.objects)
+  number(dst,"object_bytes",stats.bytes)
+  number(dst,"manifest_deltas",stats.deltas)
+  number(dst,"index_bytes",index)
+  number(dst,"index_frame_bytes",encoded)
+  buf_append(dst,"}\n")
+  buf_take_bytes(dst)
+}
+
+fn write_pack(vault base target path:Bytes,required:WordMap,plan:Bool)->Result[Bytes,Bytes] = {
+  if invoke("yard-io","pack-check",vault,path,"","")?!="ok\n" { return Err("invalid pack destination") }
+  let donor=verified(vault,base,word_map())?
+  let g=verified(vault,target,required)?
+  let dst=buffer()
+  buf_append(dst,magic())
+  buf_append(dst,base)
+  buf_push(dst,10)
+  buf_append(dst,target)
+  buf_push(dst,10)
+  let start=buf_size(dst)
+  let compressed=frame(dst,donor.index,g.index)
+  let index_size=buf_size(dst)-start
+  let stats=changes(Encode,vault,target,g.index,basis(vault,donor)?,dst,"",0)?
+  if buf_size(dst)>limit()-65 { return Err(large()) }
+  let checksum=digest(buf_bytes(dst))?
+  buf_append(dst,checksum)
+  buf_push(dst,10)
+  let packet=buf_take_bytes(dst)
+  if !plan {
+    let reply=invoke("yard-io","pack-write",vault,path,digest(packet)?,packet)?
+    if reply!="ok\n" { return Err("cannot publish pack") }
+  }
+  Ok(receipt(if plan then "planned" else "packed",base,target,checksum,packet.len,g.index.len,index_size,stats))
+}
+
+fn unpack_file(path target vault:Bytes,required:WordMap)->Result[Bytes,Bytes] = {
+  let packet=read(path)?
+  let begin=magic().len
+  let start=begin+130
+  if packet.len<=start+65 || !starts_with(packet,0,magic()) ||
+     packet[begin+64]!=10 || packet[start-1]!=10 || packet[packet.len-1]!=10 {
+    return Err("invalid pack header")
+  }
+  let base=packet[begin..begin+64]
+  if packet[begin+65..start-1]!=target { return Err("unexpected pack generation") }
+  let data=packet[0..packet.len-65]
+  let checksum=packet[data.len..packet.len-1]
+  if digest(data)?!=checksum { return Err("pack checksum mismatch") }
+  let donor=verified(vault,base,word_map())?
+  let first_frame=decode_frame(data,start,limit(),donor.index)?
+  let index=first_frame.bytes
+  let graph=decode(vault,target,index)?
+  for i in 0..map_len(required) {
+    if !map_has(graph.source.manifests,map_key(required,i)) { return Err("missing required pack snapshot") }
+  }
+  // Check the complete sequence before making any durable change. The
+  // second pass uses the very same in-memory base bytes and pack.
+  let basis_files=basis(vault,donor)?
+  let validated=changes(Validate,vault,target,index,basis_files,buffer(),data,first_frame.next)?
+  let stats=changes(Install,vault,target,index,basis_files,buffer(),data,first_frame.next)?
+  let status=install_index(vault,target,index,required)?
+  Ok(receipt(status,base,target,checksum,packet.len,index.len,first_frame.next-start,stats))
+}
+
+pub fn pack_command()->Result[Bytes,Bytes] = {
+  let sending=arg(0)=="pack"
+  let first=if sending then 5 else 4
+  if argc()<first { return Err(pack_usage()) }
+  for i in 1..first { if arg(i)=="" { return Err(pack_usage()) } }
+  let required=word_map()
+  let mut plan=false
+  let mut i=first
+  while i<argc() decreases argc()-i {
+    if sending && !plan && arg(i)=="--dry-run" then {
+      plan=true
+      i=i+1
+    } else if arg(i)=="--require" && i+1<argc() && valid_id(arg(i+1)) then {
+      map_put(required,arg(i+1),1)
+      i=i+2
+    } else { return Err(pack_usage()) }
+  }
+  if !valid_id(arg(2)) || (sending && !valid_id(arg(3))) { return Err("expected generation IDs") }
+  if sending { return write_pack(arg(1),arg(2),arg(3),arg(4),required,plan) }
+  unpack_file(arg(1),arg(2),arg(3),required)
+}

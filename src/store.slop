@@ -52,10 +52,50 @@ pub fn get(store:Store,kind id:Bytes)->Result[Bytes,Bytes] = {
     let checked=invoke("yard-recover","verify-blob",store.path,id,"","")?
     if checked!=join_bytes(id,"\n") { return Err("unexpected blob response") }
   } else { return Err("invalid object kind") }
-  let directory=if kind=="manifest" then "/snapshots/" else "/blobs/"
+  bound(store,if kind=="manifest" then "/snapshots/" else "/blobs/",id)
+}
+
+// This verifies the manifest and each path-sensitive link. Callers must
+// verify the file contents separately before accepting any result.
+pub fn layout(store:Store,id:Bytes)->Result[Bytes,Bytes] = {
+  if !valid_id(id) { return Err("invalid manifest ID") }
+  let reply=invoke("yard-io","layout",store.path,id,"","")?
+  if reply!=join_bytes(id,"\n") { return Err("invalid layout response") }
+  bound(store,"/snapshots/",id)
+}
+
+fn check_batch(store:Store,ids:WordMap,first count:usize)->Result[Unit,Bytes] = {
+  let list=buffer()
+  for i in first..first+count {
+    buf_append(list,map_key(ids,i))
+    buf_push(list,10)
+  }
+  let answer=invoke("yard-io","check-contents",store.path,"","",buf_take_bytes(list))?
+  if answer!=join_bytes(number_text(count),"\n") { return Err("incomplete blob verification") }
+  Ok()
+}
+
+pub fn check_contents(store:Store,ids:WordMap)->Result[Unit,Bytes] = {
+  let mut first=0
+  let problem=buffer()
+  while first<map_len(ids) decreases map_len(ids)-first {
+    let left=map_len(ids)-first
+    let count=if left>4096 then 4096 else left
+    scratch {
+      match check_batch(store,ids,first,count) {
+        Ok => (),
+        Err(message) => { buf_append(problem,message) }
+      }
+    }
+    if buf_size(problem)>0 { return Err(buf_take_bytes(problem)) }
+    first=first+count
+  }
+  Ok()
+}
+
+// Bind the bytes actually returned to the ID, without a 1 MiB reply limit.
+fn bound(store:Store,directory id:Bytes)->Result[Bytes,Bytes] = {
   let path=join_bytes(join_bytes(store.path,directory),id)
-  // The reader validated the structure and dependencies. Bind the bytes
-  // actually returned to the ID as well, without a 1 MiB reply limit.
   match read(path) {
     Ok(data) => {
       let digest=invoke("yard-io","hash","","","",data)?

@@ -209,8 +209,14 @@ class Inspect(unittest.TestCase):
 
     def test_ambiguous_name_and_missing_state(self):
         self.call("start", "z", "edit", self.base)
+        before = self.inspect()
         self.invoke("start", self.store, self.runs, "alpha", "job", self.base,
                     "--check", self.root / "absent", code=1)
+        self.assertEqual(self.inspect(), before)
+        self.assertFalse((self.runs / "alpha").exists())
+        # Simulate a crash between reserving the name and writing state.
+        (self.runs / "alpha").mkdir()
+        (self.runs / "alpha/.yard-attempt-v1").touch()
         report = self.inspect("--require", self.base, code=2)
         self.assertEqual(report["ambiguous"], ["alpha"])
         self.assertEqual([row["attempt"] for row in report["attempts"]], ["z"])
@@ -233,8 +239,8 @@ class Inspect(unittest.TestCase):
     def test_attempts_share_a_single_byte_order(self):
         for name in ("a1", "a-", "a", "Z", "4", "a."):
             self.call("start", name, "job", self.base)
-        self.invoke("start", self.store, self.runs, "a_", "job", self.base,
-                    "--check", self.root / "absent", code=1)
+        (self.runs / "a_").mkdir()
+        (self.runs / "a_/.yard-attempt-v1").touch()
         report = self.inspect(code=2)
         self.assertEqual(report["generation"], self.generation())
         self.assertEqual([a["attempt"] for a in report["attempts"]],

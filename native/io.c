@@ -2,11 +2,16 @@
 #define _FILE_OFFSET_BITS 64
 #include "dirs.h"
 #include "backup.h"
+#include <aio.h>
 #include <limits.h>
 #include <openssl/evp.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 
 int yard_validate(int blobs, int fd, const char *id);
+int yard_preview(int fd, const char *id);
+int yard_layout(int blobs, int snapshots, const char *id);
 char yard_link_kind(const char *target, size_t depth);
 
 static void init(const char *store, const char *root)
@@ -81,18 +86,21 @@ static void digest(int in, const char *target, int out, char hex[65])
         sprintf(hex + 2 * i, "%02x", hash[i]);
 }
 
+static void finish_copy(struct yard_writes *writes, int fd, int dir, const char *id);
+
 /* Files included in a transfer have already been named by Slop's graph
  * walker. A new inode in the destination keeps later runner writes local.
  * A negative destination is the layout check on a verified archive. */
 void yard_member(int parent, const char *name, int dest, const char *target,
-                 uintmax_t size, const char *expected)
+                 uintmax_t size, const char *expected, struct yard_writes *writes)
 {
     struct stat st;
     int in = regular(parent, name, &st);
     if (st.st_nlink != 1 || (uintmax_t)st.st_size != size)
         errx(1, "linked or changed backup member: %s", name);
     if (dest >= 0) {
-        mode_t mode = strlen(target) == 64 ? 0400 : 0600;
+        bool object = strlen(target) == 64;
+        mode_t mode = object ? 0400 : 0600;
         int out = openat(dest, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
         if (out < 0)
             err(1, "create backup member %s", name);
@@ -101,8 +109,9 @@ void yard_member(int parent, const char *name, int dest, const char *target,
         check_unchanged(in, &st);
         if (strcmp(id, expected))
             errx(1, "backup member changed during copy: %s", name);
-        if (fsync(out) < 0 || close(out) < 0)
-            err(1, "sync backup member %s", name);
+        /* Object copies already have names inside a private stage. State
+         * and marker files must finish before the per-attempt dir sync. */
+        finish_copy(object ? writes : NULL, out, -1, NULL);
     }
     close(in);
 }
@@ -139,9 +148,96 @@ static bool present(int dir, const char *id)
     return true;
 }
 
+/* Overlap only the disk waits. The caller alone validates bytes, links
+ * finished objects and writes the index, in the original order. A pool
+ * object keeps its anonymous inode until its own fsync succeeds. */
+enum { WINDOW = 32 };
+
+struct pending {
+    struct aiocb io;
+    int dir;
+    char id[65];
+};
+
+struct yard_writes {
+    struct pending items[WINDOW];
+    unsigned first, used, capacity;
+};
+
+struct yard_writes *yard_begin_writes(void)
+{
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur < WINDOW + 64)
+        return NULL;
+    struct yard_writes *writes = calloc(1, sizeof *writes);
+    if (writes)
+        writes->capacity = WINDOW;
+    return writes; /* NULL selects serial I/O. */
+}
+
+static void complete(int fd, int dir, const char *id)
+{
+    if (dir >= 0 && publish(fd, dir, id) < 0 && (errno != EEXIST || !present(dir, id)))
+        err(1, "install %s", id);
+    if (close(fd))
+        err(1, "close finished object");
+}
+
+static void wait_first(struct yard_writes *writes)
+{
+    struct pending *item = &writes->items[writes->first];
+    const struct aiocb *list[] = { &item->io };
+    int status;
+    while ((status = aio_error(&item->io)) == EINPROGRESS) {
+        if (aio_suspend(list, 1, NULL) && errno != EINTR)
+            err(1, "wait for object sync");
+    }
+    if (aio_return(&item->io) || status) {
+        errno = status > 0 ? status : EIO;
+        err(1, "sync copied object");
+    }
+    complete(item->io.aio_fildes, item->dir, item->id);
+    writes->first = (writes->first + 1) % WINDOW;
+    --writes->used;
+}
+
+void yard_finish_writes(struct yard_writes *writes)
+{
+    while (writes && writes->used)
+        wait_first(writes);
+    free(writes);
+}
+
+static void finish_copy(struct yard_writes *writes, int fd, int dir, const char *id)
+{
+    if (writes && writes->capacity) {
+        if (writes->used == writes->capacity)
+            wait_first(writes);
+        struct pending *item = &writes->items[(writes->first + writes->used) % WINDOW];
+        memset(item, 0, sizeof *item);
+        item->io.aio_fildes = fd;
+        item->io.aio_sigevent.sigev_notify = SIGEV_NONE;
+        item->dir = dir;
+        if (dir >= 0)
+            memcpy(item->id, id, sizeof item->id);
+        if (aio_fsync(O_SYNC, &item->io) == 0) {
+            ++writes->used;
+            return;
+        }
+        if (errno != EAGAIN && errno != ENOSYS)
+            err(1, "start object sync");
+        while (writes->used)
+            wait_first(writes);
+        writes->capacity = 0;
+    }
+    if (fsync(fd))
+        err(1, "sync object");
+    complete(fd, dir, id);
+}
+
 /* The caller syncs the destination directory before returning any IDs. */
 static void install(int dir, int in, const char *target, const struct stat *file,
-                    int dependencies, const char *expected, char id[65])
+                    int dependencies, const char *expected, char id[65], struct yard_writes *writes)
 {
     /* The inode stays unnamed until complete, even if the process is killed. */
     int tmp = openat(dir, ".", O_TMPFILE | O_RDWR, 0600);
@@ -159,10 +255,10 @@ static void install(int dir, int in, const char *target, const struct stat *file
             errx(status, "%s", status == 3 ? "missing blob" : "invalid manifest or blob");
     }
     if (!present(dir, id)) {
-        if (fchmod(tmp, 0400) < 0 || fsync(tmp) < 0)
+        if (fchmod(tmp, 0400) < 0)
             err(1, "finish object");
-        if (publish(tmp, dir, id) < 0 && (errno != EEXIST || !present(dir, id)))
-            err(1, "install %s", id);
+        finish_copy(writes, tmp, dir, id);
+        return;
     }
     close(tmp);
 }
@@ -171,7 +267,7 @@ static void install(int dir, int in, const char *target, const struct stat *file
  * damaged published object must never be silently replaced. Transfer
  * sends file contents only if this scoped ID is missing at the receiver. */
 bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_t size,
-                  bool plan, bool existing)
+                  bool plan, bool existing, struct yard_writes *writes)
 {
     struct stat st;
     if (fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) ||
@@ -179,7 +275,7 @@ bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_
         errx(1, "linked or changed transfer input: %s", name);
     bool have = dest >= 0 && present(dest, id);
     if (have) {
-        yard_member(dest, id, -1, NULL, size, id);
+        yard_member(dest, id, -1, NULL, size, id, NULL);
     } else if (existing) {
         errx(1, "missing published object: %s", id);
     } else if (!plan) {
@@ -187,10 +283,43 @@ bool yard_receive(int from, const char *name, int dest, const char *id, uintmax_
         if (st.st_nlink != 1 || (uintmax_t)st.st_size != size)
             errx(1, "linked or changed transfer input: %s", name);
         char actual[65];
-        install(dest, in, NULL, &st, -1, id, actual);
+        install(dest, in, NULL, &st, -1, id, actual, writes);
         close(in);
     }
     return have;
+}
+
+/* A receiver installs the expanded bytes through the regular immutable
+ * object path. A repeated delivery must never repair a published copy. */
+void yard_pack_member(int dir, const char *id, bool existing)
+{
+    char actual[65];
+    if (existing) {
+        digest(STDIN_FILENO, NULL, -1, actual);
+        if (strcmp(actual, id) || !present(dir, id))
+            errx(1, "invalid repeated pack member");
+        return;
+    }
+    install(dir, STDIN_FILENO, NULL, NULL, -1, id, actual, NULL);
+    sync_dir(dir);
+}
+
+static void write_pack(const char *vault, const char *dest, const char *expected)
+{
+    const char *leaf;
+    int parent = yard_destination(dest, vault, &leaf);
+    int fd = openat(parent, ".", O_RDWR | O_TMPFILE, 0600);
+    if (fd < 0)
+        err(1, "create pack");
+    char id[65];
+    digest(STDIN_FILENO, NULL, fd, id);
+    if (strcmp(id, expected))
+        errx(1, "pack changed before publication");
+    if (fchmod(fd, 0400) || fsync(fd) || publish(fd, parent, leaf) || close(fd))
+        err(1, "publish pack");
+    sync_dir(parent);
+    close(parent);
+    puts("ok");
 }
 
 /* Lexical checks for a whole batch run before any object is written. A
@@ -219,7 +348,8 @@ static void check_batch_path(const char *path, const char *pin)
 }
 
 /* Consumes parent. Each component is opened without following links. */
-static void put(int blobs, int parent, char *path, const char *pin, FILE *out)
+static void put(int blobs, int parent, char *path, const char *pin, FILE *out,
+                struct yard_writes *writes, bool preview, const char *expected)
 {
     size_t depth = 0;
     for (const char *p = path; *p; p++)
@@ -242,14 +372,24 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out)
     if (pin && !S_ISREG(st.st_mode))
         errx(1, "pinned path is not a regular file: %s", name);
     if (S_ISDIR(st.st_mode)) {
+        if (expected && expected[0] != 'd')
+            errx(1, "expected a different entry kind for %s", name);
         fputs("d -\n", out);
     } else if (S_ISREG(st.st_mode)) {
         int in = regular(parent, name, &st);
+        char kind = st.st_mode & 0111 ? 'x' : 'f';
         if (pin && st.st_mode & 0111)
             errx(1, "pinned file is executable: %s", name);
-        install(blobs, in, NULL, &st, -1, pin, id);
+        if (expected && expected[0] != kind)
+            errx(1, "entry kind or mode changed: %s", name);
+        if (preview) {
+            digest(in, NULL, -1, id);
+            check_unchanged(in, &st);
+        } else {
+            install(blobs, in, NULL, &st, -1, expected ? expected+2 : pin, id, writes);
+        }
         close(in);
-        fprintf(out, "%c %s\n", st.st_mode & 0111 ? 'x' : 'f', id);
+        fprintf(out, "%c %s\n", kind, id);
     } else if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX + 1];
         ssize_t n = readlinkat(parent, name, target, sizeof(target));
@@ -261,7 +401,12 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out)
         char kind = yard_link_kind(target, depth);
         if (!kind)
             errx(1, "unsafe link target: %s", name);
-        install(blobs, -1, target, NULL, -1, NULL, id);
+        if (expected && expected[0] != kind)
+            errx(1, "link kind changed: %s", name);
+        if (preview)
+            digest(-1, target, -1, id);
+        else
+            install(blobs, -1, target, NULL, -1, expected ? expected+2 : NULL, id, writes);
         fprintf(out, "%c %s\n", kind, id);
     } else {
         errx(1, "unsupported file type: %s", name);
@@ -271,9 +416,20 @@ static void put(int blobs, int parent, char *path, const char *pin, FILE *out)
 
 static void put_all(int blobs, int root, int argc, char **argv, bool batch)
 {
+    bool preview = !strcmp(argv[1], "preview-batch");
+    bool confirm = !strcmp(argv[1], "confirm-batch");
     if (batch) {
-        for (int i = 4; i < argc; i += 2)
-            check_batch_path(argv[i], argv[i + 1]);
+        for (int i = 4; i < argc; i += 2) {
+            const char *value = argv[i+1];
+            if (preview && strcmp(value, "-"))
+                errx(1, "unexpected preview pin");
+            if (confirm && strcmp(value, "d -") &&
+                (strlen(value) != 66 || !strchr("fxlp", value[0]) || value[1] != ' ' ||
+                 strspn(value+2, "0123456789abcdef") != 64))
+                errx(1, "invalid reviewed entry");
+            /* A reviewed output never grants a template exception. */
+            check_batch_path(argv[i], confirm ? "-" : value);
+        }
     }
     /* Nothing is reported unless every input succeeded and all directory
      * entries are durable. The legacy single-file verb uses the same path. */
@@ -282,30 +438,97 @@ static void put_all(int blobs, int root, int argc, char **argv, bool batch)
     FILE *out = open_memstream(&lines, &size);
     if (!out)
         err(1, "buffer results");
+    /* Slop issues at most eight groups concurrently on a tree save. */
+    struct yard_writes *writes = batch && !preview && argc >= 12 ? yard_begin_writes() : NULL;
+    if (writes)
+        writes->capacity = 4;
     for (int i = 4; i < argc; i += 2) {
         int parent = fcntl(root, F_DUPFD_CLOEXEC, 0);
         if (parent < 0)
             err(1, "%s", argv[3]);
-        const char *pin = batch && strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
-        put(blobs, parent, argv[i], pin, out);
+        const char *pin = batch && !confirm && strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
+        put(blobs, parent, argv[i], pin, out, writes, preview, confirm ? argv[i+1] : NULL);
     }
+    yard_finish_writes(writes);
     if (fclose(out) == EOF)
         err(1, "buffer results");
-    sync_dir(blobs);
+    if (!preview)
+        sync_dir(blobs);
     if (fwrite(lines, 1, size, stdout) != size)
         err(1, "stdout");
     free(lines);
 }
 
+/* The caller supplies distinct IDs from verified layouts in one store.
+ * Never cache them across calls or across source/checkpoint namespaces. */
+static void check_contents(int blobs)
+{
+    size_t count = 0;
+    char line[66];
+    while (fgets(line, sizeof line, stdin)) {
+        if (strlen(line) != 65 || line[64] != '\n' || strspn(line, "0123456789abcdef") != 64)
+            errx(1, "invalid blob list");
+        line[64] = 0;
+        if (!present(blobs, line))
+            errx(3, "missing blob %s", line);
+        count++;
+    }
+    if (ferror(stdin))
+        err(1, "read blob list");
+    printf("%zu\n", count);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "preview-manifest")) {
+        int fd = memfd_create("yard-preview", MFD_CLOEXEC);
+        if (fd < 0)
+            err(1, "stage preview metadata");
+        char id[65];
+        digest(STDIN_FILENO, NULL, fd, id);
+        if (yard_preview(fd, id))
+            errx(1, "invalid proposed tree");
+        close(fd);
+        puts(id);
+        return fflush(stdout) || ferror(stdout) ? 1 : 0;
+    }
+    if ((argc == 4 && !strcmp(argv[1], "layout")) || (argc == 3 && !strcmp(argv[1], "check-contents"))) {
+        int store = directory(AT_FDCWD, argv[2]);
+        int blobs = directory(store, "blobs");
+        if (argc == 4) {
+            int snapshots = directory(store, "snapshots");
+            int code = yard_layout(blobs, snapshots, argv[3]);
+            if (code)
+                errx(code, "invalid snapshot layout or link");
+            close(snapshots);
+            puts(argv[3]);
+        } else {
+            check_contents(blobs);
+        }
+        close(blobs);
+        close(store);
+        return fflush(stdout) || ferror(stdout) ? 1 : 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "pack-check")) {
+        const char *leaf;
+        close(yard_destination(argv[3], argv[2], &leaf));
+        puts("ok");
+        return fflush(stdout) ? 1 : 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "pack-write")) {
+        write_pack(argv[2], argv[3], argv[4]);
+        return fflush(stdout) ? 1 : 0;
+    }
+    if (argc >= 2 && !strncmp(argv[1], "private-", 8))
+        return yard_private(argc, argv);
     if (argc >= 2 && !strncmp(argv[1], "pool-", 5))
         return yard_pool(argc, argv);
     if (argc >= 2 && (!strncmp(argv[1], "backup-", 7) || !strncmp(argv[1], "restore-", 8)))
         return yard_backup(argc, argv);
     bool initializing = argc == 4 && !strcmp(argv[1], "init");
     bool putting = argc == 5 && !strcmp(argv[1], "put");
-    bool batching = argc >= 6 && !(argc & 1) && !strcmp(argv[1], "put-batch");
+    bool batching = argc >= 6 && !(argc & 1) &&
+        (!strcmp(argv[1], "put-batch") || !strcmp(argv[1], "preview-batch") || !strcmp(argv[1], "confirm-batch"));
     bool sealing = argc == 3 && !strcmp(argv[1], "seal");
     bool storing = argc == 3 && !strcmp(argv[1], "blob");
     bool opening = argc == 3 && !strcmp(argv[1], "open");
@@ -326,7 +549,7 @@ int main(int argc, char **argv)
         if (!opening) {
             char id[65];
             install(sealing ? snapshots : blobs, STDIN_FILENO, NULL, NULL,
-                    sealing ? blobs : -1, NULL, id);
+                    sealing ? blobs : -1, NULL, id, NULL);
             sync_dir(sealing ? snapshots : blobs);
             puts(id);
         }

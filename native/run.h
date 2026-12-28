@@ -6,6 +6,8 @@
 
 int yard_session(int argc, char **argv);
 void yard_check_digest(const char *program);
-void yard_check_run(const char *root, const char *program, const char *expected);
+void yard_input_digest(const char *path);
+void yard_check_run(const char *root, const char *program, const char *expected,
+                    int count, char **inputs);
 
 #endif

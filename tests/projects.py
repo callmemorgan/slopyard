@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from private import AGE, KEYGEN, MARK, SECRET, fixture_key
+
 PROJECT = Path(__file__).resolve().parents[1]
 GIT_OPS = frozenset(("seed", "github", "patch", "verify-mirror", "adopt"))
 README, MODULE, EXAMPLE, NESTED = b"hello\n", b"module\n", b"KEY=\n", b"NESTED=\n"
@@ -99,6 +101,28 @@ class ExternalProject(unittest.TestCase):
         self.git(writer, "commit", "-qm", "incoming")
         self.git(writer, "push", "-q", "origin", "HEAD:" + ref)
         return self.head(writer)
+
+    def test_offer_with_templates_and_offline_checks(self):
+        base = self.dev("seed")
+        self.dev("start", "sender", "README")
+        (self.runner / "runs/sender/work/README").write_text("edited\n")
+        edit = self.dev("finish", "sender")
+        self.check.rename(self.tmp / "offline")
+        self.mirror.rename(self.tmp / "no mirror")
+        self.dev("offer", "sender", self.runner / "message", fail=True)
+        out = self.dev("offer", "sender", "message")
+        self.assertNotIn(b".env", (self.elsewhere / "message").read_bytes())
+        self.dev("receive", "news", "message", "--expect", out["id"])
+        self.dev("review", "news", "--restore", self.runner / "review", fail=True)
+        review = self.dev("review", "news", "--restore", "review")
+        self.assertEqual((review["candidate"], review["base"]), (edit["candidate"], base["snapshot"]))
+        self.assertEqual((self.elsewhere / "review/nested/.env.example").read_bytes(), NESTED)
+        self.dev("check", "verify", "news", "--trust", review["candidate"], fail=True)
+        self.assertFalse((self.runner / "runs/verify").exists())
+        (self.tmp / "offline").rename(self.check)
+        checked = self.dev("check", "verify", "news", "--trust", review["candidate"])
+        self.assertEqual(self.dev("adopt", "verify")["snapshot"], checked["candidate"])
+        self.assertTrue(self.dev("inspect")["complete"])
 
     def test_local_loop_review_publish_backup_and_restore(self):
         seed, runs = self.dev("seed"), self.runner / "runs"
@@ -233,6 +257,10 @@ class ExternalProject(unittest.TestCase):
             "check-string": {"checks": "check.sh"}, "missing-runner": {"runner": "../absent"},
             "missing-check": {"checks": ["../checks/absent.sh"]},
             "plain-check": {"checks": ["../checks/plain.sh"]},
+            "input-list": {"inputs": ["tool"]},
+            "bad-input-name": {"inputs": {"invalid name": "tool"}},
+            "input-under-mirror": {"inputs": {"tool": "../mirror/README"}},
+            "input-under-runner": {"inputs": {"tool": "../runner/anything"}},
             "check-in-mirror": {"checks": ["../mirror/inside.sh"]},
             "runner-in-mirror": {"runner": "../mirror/runner"},
             "config-in-mirror": {"at": self.mirror / "project.json", "mirror": ".",
@@ -269,6 +297,117 @@ class ExternalProject(unittest.TestCase):
         self.check.write_text("#!/bin/sh\nexit 0\n")
         self.dev("adopt", "task", fail=True)
         self.assertEqual(self.dev("current"), decision)
+
+    def test_project_inputs_and_local_evidence(self):
+        rules = self.check.parent / "rules"
+        rules.write_text("allowed\n")
+        self.check.write_text('#!/bin/sh\nset -eu\nread -r mode < "$YARD_INPUT_POLICY"\ntest "$mode" = allowed\n')
+        self.write_config(self.config, inputs={"POLICY": "../checks/rules"})
+        self.dev("seed")
+        self.dev("start", "edit", "README")
+        moved = self.check.parent / "moved"
+        moved.write_bytes(rules.read_bytes())
+        self.write_config(self.config, inputs={"POLICY": "../checks/moved"})
+        self.dev("finish", "edit", fail=True)
+        self.assertEqual(self.dev("status", "edit")["status"], "working")
+        self.write_config(self.config, inputs={"POLICY": "../checks/rules"})
+        task = self.dev("finish", "edit")
+        self.assertEqual(task["inputs"][0]["sha256"], sha(rules.read_bytes()))
+        self.assertTrue(self.dev("evidence", "edit")["match"])
+        self.write_config(self.config, inputs={"POLICY": "../checks/moved"})
+        self.dev("adopt", "edit", fail=True)
+        rules.unlink()
+        fresh = self.dev("recheck", "relocated", "edit")
+        self.assertEqual(fresh["status"], "passed")
+        self.assertEqual(fresh["inputs"][0]["path"], str(moved))
+        self.dev("adopt", "relocated")
+        moved.unlink()
+        self.dev("evidence", "relocated", fail=True)
+        self.assertTrue(self.dev("inspect")["complete"])
+        self.dev("start", "missing", "README", fail=True)
+        self.assertFalse((self.runner / "runs/missing").exists())
+
+    @unittest.skipUnless(AGE and KEYGEN, "install age to exercise personal profiles")
+    def test_private_profile_offline_compose_and_source_rollback(self):
+        private = self.tmp / "conf/personal.json"
+        key = self.tmp / "device"
+        (self.tmp / "recipients").write_bytes(fixture_key(key))
+        disposable = self.mirror / ".env.local"
+        disposable.write_bytes(SECRET)
+        settings = {"type": "yard.private.v1", "vault": "../personal", "root": "../mirror",
+                    "recipients": "../recipients", "identity": "../device", "files": [disposable.name],
+                    "age": AGE}
+        private.write_text(json.dumps(settings))
+
+        def personal(*args, **kwargs):
+            return self.dev("private", private, *args, **kwargs)
+
+        seed = self.dev("seed")
+        first = personal("save", "--expect", "empty")["version"]
+        self.dev("start", "docs", "README")
+        work = self.runner / "runs/docs/work"
+        self.assertFalse((work / disposable.name).exists())
+        (work / "README").write_text("a public change\n")
+        self.dev("finish", "docs")
+        adopted = self.dev("adopt", "docs")
+        disposable.write_text("SYNTHETIC=changed\n")
+        second = personal("save", "--expect", first)["version"]
+        personal("save", "--expect", first, fail=True)
+        self.assertEqual(personal("history")["versions"], [second, first])
+        self.assertTrue(personal("verify", second, "--decrypt")["decrypted"])
+        assembled = personal("restore", first, "view", "--with-current")
+        self.assertEqual(assembled["snapshot"], adopted["snapshot"])
+        self.assertEqual((self.elsewhere / "view" / disposable.name).read_bytes(), SECRET)
+        self.assertEqual((self.elsewhere / "view/README").read_text(), "a public change\n")
+        self.dev("undo", "back", "docs")
+        self.assertEqual(self.dev("adopt", "back")["snapshot"], seed["snapshot"])
+        self.assertEqual(personal("current")["version"], second)
+        self.assertEqual(disposable.read_text(), "SYNTHETIC=changed\n")
+        personal("restore", first, self.runner / "copy", fail=True)
+        personal("transfer", second, self.mirror / "leak", fail=True)
+        self.assertFalse((self.mirror / "leak").exists())
+        personal("transfer", second, "replica")
+        self.assertTrue((self.elsewhere / "replica" / MARK).is_dir())
+        self.mirror.rename(self.tmp / "offline")
+        self.check.unlink()
+        before = self.dev("inspect")
+        new = self.tmp / "new-device"
+        (self.tmp / "recipients").write_bytes(fixture_key(new))
+        private.write_text(json.dumps({**settings, "check_identity": "../new-device"}))
+        personal("export", first, self.runner / "leak", fail=True)
+        export = personal("export", first, "independent")
+        current = personal("rekey", second)
+        self.assertTrue(export["access_checked"] and current["access_checked"])
+        self.assertEqual(export["count"], 1)
+        self.assertEqual(current["count"], 3)
+        self.assertEqual(before, self.dev("inspect"))
+        key.unlink()
+        private.write_text(json.dumps({**settings, "identity": "../new-device"}))
+        personal("restore", current["version"], "new-view", "--with-current")
+        self.assertEqual((self.elsewhere / "new-view" / disposable.name).read_text(), "SYNTHETIC=changed\n")
+        private.write_text(json.dumps({**settings, "identity": "../new-device", "vault": "../elsewhere/independent"}))
+        personal("restore", export["version"], "old-view")
+        self.assertEqual((self.elsewhere / "old-view" / disposable.name).read_bytes(), SECRET)
+        private.write_text(json.dumps({"type": "yard.private.v1", "vault": "../elsewhere/replica"}))
+        self.assertFalse(personal("verify", second)["decrypted"])
+        self.assertEqual(personal("current")["version"], second)
+        personal("restore", first, "missing", fail=True)
+
+    def test_private_profile_validation_without_any_local_keys(self):
+        path = self.tmp / "conf/personal.json"
+        good = {"type": "yard.private.v1", "vault": "../personal", "root": "../mirror",
+                "recipients": "../recipients", "age": "/bin/true", "files": [".env"]}
+        for changes in ({"files": []}, {"files": ".env"}, {"files": [".env"] * 2}, {"unknown": 1},
+                        {"vault": "../mirror/vault"}, {"vault": "../runner/vault"},
+                        {"age": "../mirror/tool"}, {"identity": "../runner/secret"},
+                        {"check_identity": "../runner/secret"}, {"check_identity": "../mirror/secret"},
+                        {"recipients": "../mirror/keys"}, {"identity": "../personal/keys"}):
+            path.write_text(json.dumps({**good, **changes}))
+            self.dev("private", path, "save", fail=True)
+            self.assertFalse((self.tmp / "personal").exists())
+        path.write_text('{"type":"yard.private.v1","vault":"../personal","vault":"../other"}')
+        self.dev("private", path, "save", fail=True)
+        self.assertFalse((self.tmp / "other").exists())
 
     def test_checker_deadline_and_offline_recovery(self):
         self.write_config(self.config, check_timeout_seconds=1)
